@@ -1918,28 +1918,39 @@ namespace ModernFences
         /// Explorer masaüstüne dönüldüğünde WorkerW'yi öne aldığı için en
         /// alttaki pencereler onun ARKASINDA kalıp kayboluyordu.
         /// </summary>
+        /// <summary>
+        /// Z-sırasının EN ALTINDAKİ masaüstü penceresi (Progman / WorkerW).
+        /// Önceden en ÜSTTEKİ alınıyordu; Windows'ta birden çok WorkerW olur
+        /// ve bunlardan biri geçici olarak yükselebiliyor. Çitler o yükselmiş
+        /// pencerenin üstüne iliştirilince tarayıcının önüne çıkıyorlardı.
+        /// En alttakini hedeflemek, çitlerin hiçbir zaman normal pencerelerin
+        /// önüne geçememesini garanti eder.
+        /// </summary>
         public static IntPtr GetTopDesktopWindow()
         {
             // Sürükleme sırasında WM_WINDOWPOSCHANGING çok sık gelir;
             // pencere listesini her seferinde taramamak için kısa süre saklanır.
-            if (_deskCache != IntPtr.Zero && (DateTime.UtcNow - _deskCacheAt).TotalMilliseconds < 500)
+            if (_deskCache != IntPtr.Zero && (DateTime.UtcNow - _deskCacheAt).TotalMilliseconds < 800)
                 return _deskCache;
             try
             {
                 var sb = new System.Text.StringBuilder(64);
                 IntPtr h = GetTopWindow(IntPtr.Zero);
+                IntPtr lowest = IntPtr.Zero;
                 int guard = 0;
                 while (h != IntPtr.Zero && guard++ < 3000)
                 {
                     sb.Length = 0;
                     GetClassName(h, sb, sb.Capacity);
-                    if (IsDesktopClass(sb.ToString()))
-                    {
-                        _deskCache = h;
-                        _deskCacheAt = DateTime.UtcNow;
-                        return h;
-                    }
+                    // Üstten alta taranır; son bulunan en alttakidir.
+                    if (IsDesktopClass(sb.ToString())) lowest = h;
                     h = GetWindow(h, GW_HWNDNEXT);
+                }
+                if (lowest != IntPtr.Zero)
+                {
+                    _deskCache = lowest;
+                    _deskCacheAt = DateTime.UtcNow;
+                    return lowest;
                 }
             }
             catch { }

@@ -24,7 +24,10 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   doğru çite taşır (sağ tık → Otomatik Kurallar…)
 - 🎨 **Görsel tasarım tek sözlükte** (`Styles.xaml`) — kart, etiket, sekme,
   scrollbar ve başlık düğmesi stilleri; tüm çit pencereleri paylaşır
-- ✨ **Animasyonlar** — aç/kapat, başlık düğmelerinin belirmesi, sürükleme
+- 🌅 **Duvar kâğıdı geçişi** — duvar kâğıdı değişince zemin 700 ms'de
+  yumuşakça yeni görüntüye geçer; değişim sürekli yoklanarak yakalanır
+  (Windows Spotlight bildirim göndermiyor)
+- ✨ **Animasyonlar** — aç/kapat, sürükleme
   katmanı, kart basılı tutma ve peek göstergesi. Hepsi tek seferlik ve
   ≤ 200 ms; sürekli/döngüsel efekt yok (pencereler masaüstünde hep açık durur)
 - 🫳 **Sürükle-bırak geri bildirimi** — pencere çapında vurgulama katmanı ve
@@ -35,8 +38,7 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   ara; ↑ ↓ ile dolaş, Enter ile aç, Esc ile kapat (tepsi menüsünde de var)
 - ☰ **Liste görünümü** — kart ızgarası yerine kompakt satırlar
   (Ayarlar → Boyut & Sıra → Liste görünümü)
-- 🔢 **Başlık rozetleri** — öğe sayısı (daraltılmışken vurgu rengine döner) ve
-  portal çitleri için bağlantı simgesi
+- 🔢 **Öğe sayısı rozeti** — başlıkta, daraltılmışken vurgu rengine döner
 - ⌨️ **Kısayollar** — `Ctrl+Alt+Space` hızlı arama · `Ctrl+Alt+H` tümünü
   gizle/göster · `Ctrl+Alt+F` öne getir (peek)
 - 🔔 **Tepsi simgesi** — tümünü göster/gizle, yeni pencere, sayfa, snapshot,
@@ -62,9 +64,10 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
 
 - **Başlığa sağ tık** → tüm pencere menüsü (ayarlar, portal, kurallar,
   sekmeler, sayfa, çıkış…)
-- **Başlıktaki düğmeler** (hep görünür, fare çekilince soluklaşır):
-  🔍 ara · ⚙ ayarlar · ➕ yeni pencere · ⌄ daralt/genişlet · ⋯ menü
-  (pencereyi kaldırma `⋯` menüsünde)
+- **Başlık çubuğunda düğme yoktur**: yalnızca başlık ve öğe sayısı durur.
+  Bütün komutlar **başlığa sağ tıklayınca** açılan menüdedir (ara, ayarlar,
+  yeniden adlandır, yeni pencere, daralt, portal, kurallar, sayfa, kaldır…)
+- **Başlığa çift tıkla** daralt / genişlet
 - **Saatin yanındaki tepsi simgesi** → uygulama geneli komutlar
 
 ## Kurulum (hazır paket)

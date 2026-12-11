@@ -158,11 +158,68 @@ namespace ModernFences
             };
         }
 
+        // Duvar kâğıdı değişince zemin sert geçiş yapmasın: yeni görüntü
+        // üstteki katmana çizilip yumuşakça görünür kılınır, sonra alta
+        // kopyalanır. Windows'un kendi geçişiyle aynı hissi versin diye 700 ms.
         private void OnWallpaperRefreshed()
         {
-            // Duvar kâğıdı değiştiğinde fırçanın kaynağı da değişmeli.
-            RootBorder.Background = null;
-            ApplyWallpaper();
+            var img = App.BlurredWallpaper;
+            if (img == null || WallLayer == null || WallLayerNext == null)
+            {
+                ApplyWallpaper();
+                return;
+            }
+
+            var current = WallLayer.Background as ImageBrush;
+            if (current == null || current.ImageSource == null)
+            {
+                // Zaten boştu: geçişe gerek yok.
+                ApplyWallpaper();
+                return;
+            }
+            if (ReferenceEquals(current.ImageSource, img)) return;
+
+            WallLayerNext.Background = MakeWallBrush(img);
+            WallLayerNext.Opacity = 0;
+
+            var fade = new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(700)))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+                FillBehavior = FillBehavior.Stop
+            };
+            fade.Completed += (s, e) =>
+            {
+                try
+                {
+                    WallLayerNext.BeginAnimation(OpacityProperty, null);
+                    WallLayer.Background = WallLayerNext.Background;
+                    WallLayerNext.Background = null;
+                    WallLayerNext.Opacity = 0;
+                }
+                catch (Exception ex) { App.LogError(ex); }
+            };
+            WallLayerNext.BeginAnimation(OpacityProperty, fade);
+        }
+
+        /// <summary>Pencerenin altına denk gelen bulanık parçayı veren fırça.</summary>
+        private ImageBrush MakeWallBrush(ImageSource img)
+        {
+            var brush = new ImageBrush(img)
+            {
+                Stretch = Stretch.Fill,
+                ViewboxUnits = BrushMappingMode.Absolute,
+                ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                Viewport = new Rect(0, 0, 1, 1)
+            };
+            brush.Viewbox = WallViewbox();
+            return brush;
+        }
+
+        private Rect WallViewbox()
+        {
+            double k = App.WallScale;
+            return new Rect((Left - App.WallLeft) * k, (Top - App.WallTop) * k,
+                            Math.Max(1, ActualWidth * k), Math.Max(1, ActualHeight * k));
         }
 
         // Ekranı göremediğimizde camın neden gelmediğini tek bakışta
@@ -278,7 +335,6 @@ namespace ModernFences
             if (ThumbBottom != null) ThumbBottom.Visibility = vis;
             if (ThumbCorner != null) ThumbCorner.Visibility = vis;
 
-            RotateCollapseIcon(visible);
             UpdateHeaderBadges();
 
             // İlk yerleşimde animasyon yok: pencere açılırken sıçramasın.
@@ -330,17 +386,6 @@ namespace ModernFences
                 if (onDone != null) onDone();
             };
             BeginAnimation(HeightProperty, anim);
-        }
-
-        private void RotateCollapseIcon(bool visible)
-        {
-            if (CollapseIconRotate == null) return;
-            CollapseIconRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation
-            {
-                To = visible ? 0 : 180,
-                Duration = TimeSpan.FromMilliseconds(160),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            });
         }
 
         private void BeginStoryboardOn(string key, FrameworkElement target)
@@ -414,30 +459,22 @@ namespace ModernFences
         // yalnızca Viewbox değişir, bu yüzden taşımada da ucuzdur.
         private void ApplyWallpaper()
         {
+            // Zemin rengi her zaman duruyor: cam kurulamazsa görünen bu.
+            RootBorder.Background = new SolidColorBrush(Color.FromRgb(0x10, 0x14, 0x1C));
+
             var img = App.BlurredWallpaper;
-            if (img == null)
-            {
-                RootBorder.Background = new SolidColorBrush(Color.FromRgb(0x10, 0x14, 0x1C));
-                return;
-            }
+            if (WallLayer == null) return;
+            if (img == null) { WallLayer.Background = null; return; }
 
-            double k = App.WallScale;
-            var box = new Rect((Left - App.WallLeft) * k, (Top - App.WallTop) * k,
-                               Math.Max(1, ActualWidth * k), Math.Max(1, ActualHeight * k));
+            var brush = WallLayer.Background as ImageBrush;
+            if (brush == null || !ReferenceEquals(brush.ImageSource, img))
+                WallLayer.Background = MakeWallBrush(img);
+            else
+                brush.Viewbox = WallViewbox();
 
-            var brush = RootBorder.Background as ImageBrush;
-            if (brush == null || brush.ImageSource != img)
-            {
-                brush = new ImageBrush(img)
-                {
-                    Stretch = Stretch.Fill,
-                    ViewboxUnits = BrushMappingMode.Absolute,
-                    ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
-                    Viewport = new Rect(0, 0, 1, 1)
-                };
-                RootBorder.Background = brush;
-            }
-            brush.Viewbox = box;
+            // Geçiş sürerken üstteki katman da pencereyle birlikte kaysın.
+            var next = WallLayerNext == null ? null : WallLayerNext.Background as ImageBrush;
+            if (next != null) next.Viewbox = WallViewbox();
         }
 
         // Pencere z-sırasını değiştirmeye çalıştığında onu en ALTA zorla
@@ -708,9 +745,6 @@ namespace ModernFences
 
         private void UpdateHeaderBadges()
         {
-            if (PortalBadgeIcon != null)
-                PortalBadgeIcon.Visibility = IsPortal ? Visibility.Visible : Visibility.Collapsed;
-
             if (ItemCountBadge == null || ItemCountText == null) return;
             if (_itemCount <= 0)
             {
@@ -1108,11 +1142,19 @@ namespace ModernFences
         // ------------------------------------------------------------------
         private void Header_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            if (_data.Locked) return;
-            if (e.ChangedButton == MouseButton.Left)
+            if (e.ChangedButton != MouseButton.Left) return;
+
+            // Başlık çubuğunda düğme kalmadı: çift tıklama daralt/genişlet
+            // düğmesinin yerini tutuyor (kilitliyken de çalışır).
+            if (e.ClickCount == 2)
             {
-                try { DragMove(); } catch { }
+                ToggleCollapse();
+                e.Handled = true;
+                return;
             }
+
+            if (_data.Locked) return;
+            try { DragMove(); } catch { }
         }
 
         // Başlığa sağ tık: tüm menü. Düğmeler fareyle görünür.
@@ -1120,18 +1162,6 @@ namespace ModernFences
         {
             Menu_Click(HeaderBar, null);
             e.Handled = true;
-        }
-
-        // Düğmeler her zaman görünür (tasarımdaki gibi); fare başlığa gelince
-        // tam opaklığa çıkar, çekilince soluklaşır. Tıklanabilirlik hiç kapanmaz.
-        private void Header_HoverIn(object sender, MouseEventArgs e)
-        {
-            BeginStoryboardOn("HeaderButtonsShowStoryboard", HeaderButtons);
-        }
-
-        private void Header_HoverOut(object sender, MouseEventArgs e)
-        {
-            BeginStoryboardOn("HeaderButtonsHideStoryboard", HeaderButtons);
         }
 
         private void ResizeRight_DragDelta(object sender, DragDeltaEventArgs e)
@@ -1153,14 +1183,6 @@ namespace ModernFences
             if (_contentVisible)
                 Height = Math.Max(90, Height + e.VerticalChange);
         }
-
-        private void Yeni_Click(object sender, RoutedEventArgs e) => _app.NewFence();
-
-        private void Ara_Click(object sender, RoutedEventArgs e) => _app.ShowQuickSearch();
-
-        private void Ayarlar_Click(object sender, RoutedEventArgs e) => OpenSettings();
-
-        private void Collapse_Click(object sender, RoutedEventArgs e) => ToggleCollapse();
 
         private void ToggleCollapse()
         {

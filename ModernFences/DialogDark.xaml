@@ -15,7 +15,7 @@
     <SolidColorBrush x:Key="DlgPressed" Color="#38FFFFFF" />
     <SolidColorBrush x:Key="DlgAccent" Color="#FF38BDF8" />
     <SolidColorBrush x:Key="DlgAccentStrong" Color="#FF0EA5E9" />
-    <SolidColorBrush x:Key="DlgSelection" Color="#4738BDF8" />
+    <SolidColorBrush x:Key="DlgSelection" Color="#800EA5E9" />
     <SolidColorBrush x:Key="DlgPillBg" Color="#2E000000" />
 
     <Style TargetType="TextBlock">
@@ -269,6 +269,8 @@
         <Setter Property="Padding" Value="8,5" />
         <Setter Property="CaretBrush" Value="{StaticResource DlgAccent}" />
         <Setter Property="SelectionBrush" Value="{StaticResource DlgSelection}" />
+        <Setter Property="SelectionTextBrush" Value="{StaticResource DlgText}" />
+        <Setter Property="SelectionOpacity" Value="1" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TextBox">
