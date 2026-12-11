@@ -8,6 +8,8 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace ModernFences
 {
@@ -29,7 +31,18 @@ namespace ModernFences
         private string _dragCandidate;
         private bool _didDrag;
 
-        private static readonly Brush CardHover = new SolidColorBrush(Color.FromArgb(48, 255, 255, 255));
+        // Yükseklik animasyonu sürerken ara değerler ayara yazılmasın
+        private bool _animating;
+        // İlk yerleşimde animasyon yok (pencere açılırken sıçramasın)
+        private bool _firstLayout = true;
+        // Dosya sürükleme pencerenin üzerindeyken auto-hide devreye girmesin
+        private bool _dragActive;
+        // Fare çıkınca hemen kapatma: kenar geçişlerinde titremeyi önler
+        private DispatcherTimer _autoHideTimer;
+
+        // Durum katmanları
+        private bool _emptyState;
+        private string _errorText;
 
         public FenceData Data { get { return _data; } }
         public void ReloadItems() { LoadItems(); }
@@ -82,14 +95,10 @@ namespace ModernFences
                 var b = new Button
                 {
                     Content = string.IsNullOrEmpty(m.Title) ? "•" : m.Title,
-                    Foreground = Brushes.White,
-                    Background = (m.Id == _data.Id)
-                        ? new SolidColorBrush(Color.FromArgb(80, 255, 255, 255))
-                        : Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    Padding = new Thickness(8, 2, 8, 2),
-                    Cursor = Cursors.Hand,
-                    FontSize = 11
+                    // Renkleri stil belirler; koddan atanırsa yerel değer
+                    // tetikleyicileri kalıcı olarak devre dışı bırakır.
+                    Style = (Style)FindResource("FenceTabButtonStyle"),
+                    Tag = (m.Id == _data.Id) ? "Active" : null
                 };
                 b.Click += (s, e) => _app.ShowTab(_data.GroupId, tid, Left, Top, Width, _data.Height);
                 TabStrip.Children.Add(b);
@@ -109,9 +118,24 @@ namespace ModernFences
             BaslikYazi.Text = data.Title;
             ClampToScreen();
 
-            // Fare ile aç/kapat (auto-hide)
-            MouseEnter += (s, e) => { if (_data.AutoHide && !_contentVisible) SetContentVisible(true); };
-            MouseLeave += (s, e) => { if (_data.AutoHide && _contentVisible) SetContentVisible(false); };
+            // Fare ile aç/kapat (auto-hide). Kapatma 180 ms gecikmeli:
+            // kenardan geçerken pencerenin açılıp kapanması titremeye yol açıyordu.
+            _autoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+            _autoHideTimer.Tick += (s, e) =>
+            {
+                _autoHideTimer.Stop();
+                if (_data.AutoHide && _contentVisible && !IsMouseOver && !_dragActive)
+                    SetContentVisible(false);
+            };
+            MouseEnter += (s, e) =>
+            {
+                _autoHideTimer.Stop();
+                if (_data.AutoHide && !_contentVisible) SetContentVisible(true);
+            };
+            MouseLeave += (s, e) =>
+            {
+                if (_data.AutoHide && _contentVisible) { _autoHideTimer.Stop(); _autoHideTimer.Start(); }
+            };
 
             Loaded += (s, e) =>
             {
@@ -126,6 +150,7 @@ namespace ModernFences
         {
             _peek = on;
             Topmost = on;
+            BeginStoryboardOn(on ? "PeekEnterStoryboard" : "PeekExitStoryboard", PeekIndicator);
             if (on)
             {
                 if (!_contentVisible) SetContentVisible(true); // gizli/daralmış çiti aç
@@ -152,14 +177,18 @@ namespace ModernFences
             if (_data.AutoHide) show = IsMouseOver;      // fare üstündeyse açık
             else show = !_data.Collapsed;                // değilse manuel duruma göre
             SetContentVisible(show);
+            _firstLayout = false;
+        }
+
+        private double ExpandedHeight
+        {
+            get { return _data.Height > 60 ? _data.Height : 420; }
         }
 
         private void SetContentVisible(bool visible)
         {
             _contentVisible = visible;
-            Icerik.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            Height = visible ? (_data.Height > 60 ? _data.Height : 420) : CollapsedHeight;
-            CollapseBtn.Content = visible ? "—" : "▢";
+            double target = visible ? ExpandedHeight : CollapsedHeight;
 
             // Daralmış hâlde görünmez boyutlandırma tutamakları başlık
             // düğmelerinin (✕ / — / ➕) üstüne binip tıklamayı yiyordu.
@@ -167,6 +196,91 @@ namespace ModernFences
             if (ThumbRight != null) ThumbRight.Visibility = vis;
             if (ThumbBottom != null) ThumbBottom.Visibility = vis;
             if (ThumbCorner != null) ThumbCorner.Visibility = vis;
+
+            RotateCollapseIcon(visible);
+
+            // İlk yerleşimde animasyon yok: pencere açılırken sıçramasın.
+            if (_firstLayout || !IsLoaded)
+            {
+                Icerik.Visibility = vis;
+                ApplyStatePanels();
+                Height = target;
+                return;
+            }
+
+            ApplyStatePanels();
+
+            if (visible)
+            {
+                Icerik.Visibility = Visibility.Visible;
+                BeginStoryboardOn("ContentExpandStoryboard", Icerik);
+                AnimateHeight(target, 180, null);
+            }
+            else
+            {
+                BeginStoryboardOn("ContentCollapseStoryboard", Icerik);
+                AnimateHeight(target, 160, () =>
+                {
+                    if (_contentVisible) return;   // bu arada tekrar açıldıysa dokunma
+                    Icerik.Visibility = Visibility.Collapsed;
+                });
+            }
+        }
+
+        // Pencere yüksekliğini tek seferlik, yumuşak bir geçişle değiştirir.
+        // FillBehavior.Stop + BeginAnimation(..., null) şart: aksi hâlde animasyon
+        // Height üzerinde kalır ve ThumbBottom/ThumbCorner ile boyutlandırma çalışmaz.
+        private void AnimateHeight(double to, int ms, Action onDone)
+        {
+            _animating = true;
+            var anim = new DoubleAnimation
+            {
+                To = to,
+                Duration = TimeSpan.FromMilliseconds(ms),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            };
+            anim.Completed += (s, e) =>
+            {
+                BeginAnimation(HeightProperty, null);
+                Height = to;
+                _animating = false;
+                if (onDone != null) onDone();
+            };
+            BeginAnimation(HeightProperty, anim);
+        }
+
+        private void RotateCollapseIcon(bool visible)
+        {
+            if (CollapseIconRotate == null) return;
+            CollapseIconRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation
+            {
+                To = visible ? 0 : 180,
+                Duration = TimeSpan.FromMilliseconds(160),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+        }
+
+        private void BeginStoryboardOn(string key, FrameworkElement target)
+        {
+            if (target == null) return;
+            try
+            {
+                var sb = TryFindResource(key) as Storyboard;
+                if (sb != null) sb.Begin(target);
+            }
+            catch (Exception ex) { App.LogError(ex); }
+        }
+
+        // Boş / hata katmanları yalnızca içerik açıkken görünür.
+        private void ApplyStatePanels()
+        {
+            if (EmptyStatePanel == null || ErrorStatePanel == null) return;
+            bool show = _contentVisible;
+            bool err = _errorText != null;
+            if (err) ErrorMessageText.Text = _errorText;
+            ErrorStatePanel.Visibility = (show && err) ? Visibility.Visible : Visibility.Collapsed;
+            EmptyStatePanel.Visibility = (show && !err && _emptyState) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // Daralmışken pencere yüksekliği: başlık + (varsa) sekme şeridi.
@@ -177,8 +291,13 @@ namespace ModernFences
             {
                 double tabs = 0;
                 if (TabStrip != null && TabStrip.Visibility == Visibility.Visible)
+                {
                     tabs = TabStrip.ActualHeight > 1 ? TabStrip.ActualHeight : TabStripHeight;
-                return HeaderHeight + tabs;
+                    tabs += TabStrip.Margin.Top + TabStrip.Margin.Bottom;
+                }
+                double border = (RootBorder == null) ? 2
+                    : RootBorder.BorderThickness.Top + RootBorder.BorderThickness.Bottom;
+                return HeaderHeight + tabs + border;
             }
         }
 
@@ -224,13 +343,14 @@ namespace ModernFences
         private void LoadItems()
         {
             IkonPaneli.Children.Clear();
+            ClearStates();
 
             string source;
             if (IsPortal)
             {
                 if (!Directory.Exists(_data.PortalPath))
                 {
-                    ShowHint("Portal klasörü bulunamadı:\n" + _data.PortalPath);
+                    ShowError("Portal klasörü bulunamadı:\n" + _data.PortalPath);
                     return;
                 }
                 source = _data.PortalPath;
@@ -247,7 +367,7 @@ namespace ModernFences
             {
                 // Erişim izni olmayan bir portal klasörü uygulamayı çökertiyordu
                 App.LogError(ex);
-                ShowHint("Klasör okunamadı:\n" + ex.Message);
+                ShowError("Klasör okunamadı:\n" + ex.Message);
                 _itemsSignature = ItemsSignature();
                 return;
             }
@@ -261,8 +381,7 @@ namespace ModernFences
             if (_data.Sort == 2) ApplyManualOrder(entries);
 
             foreach (var e in entries) AddCard(e);
-            if (entries.Count == 0)
-                ShowHint("Program, klasör veya dosyaları buraya sürükleyin");
+            if (entries.Count == 0) ShowEmpty(); else ClearStates();
 
             _itemsSignature = ItemsSignature();
         }
@@ -306,19 +425,27 @@ namespace ModernFences
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        private void ShowHint(string text)
+        // Artık metin kartların arasına eklenmiyor; XAML'deki
+        // EmptyStatePanel / ErrorStatePanel katmanları gösteriliyor.
+        private void ShowEmpty()
         {
-            IkonPaneli.Children.Add(new TextBlock
-            {
-                Text = text,
-                Foreground = new SolidColorBrush(Color.FromArgb(170, 255, 255, 255)),
-                FontStyle = FontStyles.Italic,
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                Width = 220,
-                Margin = new Thickness(8, 24, 8, 8)
-            });
+            _emptyState = true;
+            _errorText = null;
+            ApplyStatePanels();
+        }
+
+        private void ShowError(string text)
+        {
+            _emptyState = false;
+            _errorText = text;
+            ApplyStatePanels();
+        }
+
+        private void ClearStates()
+        {
+            _emptyState = false;
+            _errorText = null;
+            ApplyStatePanels();
         }
 
         private void AddCard(string path)
@@ -327,16 +454,17 @@ namespace ModernFences
             var card = new Border
             {
                 Width = isz + 44,
-                Height = isz + 52,
-                CornerRadius = new CornerRadius(6),
-                Background = Brushes.Transparent,
-                Margin = new Thickness(4),
-                Cursor = Cursors.Hand,
+                Height = isz + 58,
+                Style = (Style)TryFindResource("FenceItemCardStyle"),
                 Tag = path,
-                AllowDrop = true
+                AllowDrop = true,
+                // Basılı tutma animasyonu stilin tetikleyicisinden gelir; dondurulmuş
+                // Freezable paylaşılmaması için transform her kart için ayrı kurulur.
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new ScaleTransform(1, 1)
             };
 
-            var sp = new StackPanel { Margin = new Thickness(4) };
+            var sp = new StackPanel();
 
             var src = Native.GetIconSource(path, isz);
             FrameworkElement icon;
@@ -361,21 +489,13 @@ namespace ModernFences
             var txt = new TextBlock
             {
                 Text = Path.GetFileName(path),
-                Foreground = Brushes.White,
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxHeight = 32,
-                FontSize = 10
+                Style = (Style)TryFindResource("FenceItemLabelStyle")
             };
 
             sp.Children.Add(icon);
             sp.Children.Add(txt);
             card.Child = sp;
             card.ToolTip = Path.GetFileName(path);
-
-            card.MouseEnter += (s, e) => card.Background = CardHover;
-            card.MouseLeave += (s, e) => card.Background = Brushes.Transparent;
 
             // sürükleyerek yeniden dizme
             card.PreviewMouseLeftButtonDown += (s, e) =>
@@ -399,8 +519,19 @@ namespace ModernFences
             {
                 if (e.Data.GetDataPresent("MF_ITEM")) { e.Effects = DragDropEffects.Move; e.Handled = true; }
             };
+            // Hedef kartı vurgula: stil tetikleyicisi yerel değerle ezilmesin diye
+            // bırakma/çıkış anında ClearValue ile stile geri verilir.
+            card.DragEnter += (s, e) =>
+            {
+                if (!e.Data.GetDataPresent("MF_ITEM")) return;
+                if ((string)e.Data.GetData("MF_ITEM") == path) return;
+                card.Background = (Brush)TryFindResource("CardReorderTargetBrush");
+                card.BorderBrush = (Brush)TryFindResource("AccentBrush");
+            };
+            card.DragLeave += (s, e) => ClearCardHighlight(card);
             card.Drop += (s, e) =>
             {
+                ClearCardHighlight(card);
                 if (e.Data.GetDataPresent("MF_ITEM"))
                 {
                     ReorderItems((string)e.Data.GetData("MF_ITEM"), path);
@@ -416,6 +547,12 @@ namespace ModernFences
             card.ContextMenu = BuildItemMenu(path, card);
 
             IkonPaneli.Children.Add(card);
+        }
+
+        private static void ClearCardHighlight(Border card)
+        {
+            card.ClearValue(Border.BackgroundProperty);
+            card.ClearValue(Border.BorderBrushProperty);
         }
 
         private ContextMenu BuildItemMenu(string path, Border card)
@@ -522,7 +659,7 @@ namespace ModernFences
             bool any = false;
             foreach (var c in IkonPaneli.Children)
                 if (c is Border) { any = true; break; }
-            if (!any) ShowHint("Program, klasör veya dosyaları buraya sürükleyin");
+            if (!any) ShowEmpty();
         }
 
         private void ReorderItems(string fromPath, string toPath)
@@ -551,13 +688,19 @@ namespace ModernFences
         // ------------------------------------------------------------------
         private void Window_DragEnter(object sender, DragEventArgs e)
         {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            ShowDropOverlay(true);
             // Auto-hide açıkken sürükleyince çiti aç ki büyük bir bırakma alanı olsun
-            if (_data.AutoHide && !_contentVisible && e.Data.GetDataPresent(DataFormats.FileDrop))
-                SetContentVisible(true);
+            if (_data.AutoHide && !_contentVisible) SetContentVisible(true);
         }
 
         private void Window_DragLeave(object sender, DragEventArgs e)
         {
+            // DragLeave iç öğelere geçerken de tetiklenir; gerçekten çıkıldı mı diye bak
+            var p = e.GetPosition(this);
+            if (p.X >= 0 && p.Y >= 0 && p.X <= ActualWidth && p.Y <= ActualHeight) return;
+
+            ShowDropOverlay(false);
             if (_data.AutoHide && !IsMouseOver)
                 SetContentVisible(false);
         }
@@ -565,13 +708,25 @@ namespace ModernFences
         private void Window_DragOver(object sender, DragEventArgs e)
         {
             bool ok = e.Data.GetDataPresent(DataFormats.FileDrop);
-            if (ok && _data.AutoHide && !_contentVisible) SetContentVisible(true);
+            if (ok)
+            {
+                ShowDropOverlay(true);
+                if (_data.AutoHide && !_contentVisible) SetContentVisible(true);
+            }
             e.Effects = ok ? DragDropEffects.Move : DragDropEffects.None;
             e.Handled = true;
         }
 
+        private void ShowDropOverlay(bool on)
+        {
+            if (_dragActive == on) return;      // her DragOver'da storyboard başlatma
+            _dragActive = on;
+            BeginStoryboardOn(on ? "DropOverlayShowStoryboard" : "DropOverlayHideStoryboard", DropOverlay);
+        }
+
         private void Window_Drop(object sender, DragEventArgs e)
         {
+            ShowDropOverlay(false);
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
             // Portal ise gerçek klasöre, değilse gizli depoya taşı
             string store = IsPortal ? _data.PortalPath : _app.StorePathFor(_data);
@@ -620,12 +775,14 @@ namespace ModernFences
 
         private void Header_HoverIn(object sender, MouseEventArgs e)
         {
-            HeaderButtons.Visibility = Visibility.Visible;
+            HeaderButtons.IsHitTestVisible = true;
+            BeginStoryboardOn("HeaderButtonsShowStoryboard", HeaderButtons);
         }
 
         private void Header_HoverOut(object sender, MouseEventArgs e)
         {
-            HeaderButtons.Visibility = Visibility.Collapsed;
+            HeaderButtons.IsHitTestVisible = false;
+            BeginStoryboardOn("HeaderButtonsHideStoryboard", HeaderButtons);
         }
 
         private void ResizeRight_DragDelta(object sender, DragDeltaEventArgs e)
@@ -877,6 +1034,7 @@ namespace ModernFences
         private void UpdateBounds()
         {
             if (_data == null) return;
+            if (_animating) return;   // aç/kapat animasyonunun ara değerleri kaydedilmesin
             if (!double.IsNaN(Left)) _data.X = (int)Left;
             if (!double.IsNaN(Top)) _data.Y = (int)Top;
             _data.Width = (int)Width;

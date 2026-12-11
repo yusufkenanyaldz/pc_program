@@ -4,6 +4,15 @@
              ShutdownMode="OnExplicitShutdown">
     <!-- StartupUri yok: pencereleri App.OnStartup içinde biz oluşturuyoruz.
          Tepsi simgesi olduğu için tüm pencereler kapansa bile uygulama
-         çalışmaya devam eder; çıkış tepsiden veya ⋯ menüsünden yapılır. -->
-    <Application.Resources />
+         çalışmaya devam eder; çıkış tepsiden veya başlığa sağ tıklayarak yapılır. -->
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- Görsel stiller tek yerde: tüm çit pencereleri paylaşır.
+                     Sözlükte yalnızca x:Key'li stiller var, bu yüzden ayar/
+                     istem pencerelerinin varsayılan görünümü değişmez. -->
+                <ResourceDictionary Source="Styles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
 </Application>
