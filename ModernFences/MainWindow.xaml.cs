@@ -150,7 +150,6 @@ namespace ModernFences
             {
                 ApplyAppearance();
                 StartPortalWatcher();
-                ApplyDesktopPin();
             };
             Closed += (s, e) =>
             {
@@ -239,55 +238,13 @@ namespace ModernFences
                 "Cam tonu (alfa): " + _data.A + "   köşe ayarı: " + _data.Corner +
                     "   çizilen köşe: " + _glassCorner + "\n" +
                 "Masaüstü penceresi bulundu: " +
-                    (Native.GetTopDesktopWindow() != IntPtr.Zero ? "evet" : "hayır") + "\n" +
-                "Masaüstüne sabitleme: " + (_app.Config.PinToDesktop ? "açık" : "kapalı") +
-                    " — " + Native.PinDiagnostics;
+                    (Native.GetTopDesktopWindow() != IntPtr.Zero ? "evet" : "hayır");
 
             MessageBox.Show(this, text, "Modern Fences — Tanılama",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         /// <summary>Pencereyi masaüstünün hemen üstüne geri koyar (App çağırır).</summary>
-        private bool _pinned;
-
-        /// <summary>
-        /// Çiti masaüstü penceresinin çocuğu yapar ya da serbest bırakır.
-        /// Sabitken "Masaüstünü göster" çiti gizleyemez ve çit hiçbir normal
-        /// pencerenin önüne çıkamaz; karşılığında pencere masaüstünün bir
-        /// parçası olur.
-        /// </summary>
-        public void ApplyDesktopPin()
-        {
-            try
-            {
-                IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd == IntPtr.Zero) return;
-
-                if (_app.Config.PinToDesktop)
-                {
-                    double l = Left, t = Top;
-                    _pinned = Native.PinToDesktop(hwnd);
-                    if (_pinned)
-                    {
-                        // Ebeveyn değişince konum ebeveyne göre yorumlanır;
-                        // masaüstü sanal ekranın kökeninde olduğu için aynı
-                        // değerler geçerli, yine de yeniden uygulanır.
-                        Left = l; Top = t;
-                        Native.BringToTopWithinParent(hwnd);
-                    }
-                }
-                else if (_pinned || Native.IsPinnedToDesktop(hwnd))
-                {
-                    double l = Left, t = Top;
-                    Native.UnpinFromDesktop(hwnd);
-                    _pinned = false;
-                    Left = l; Top = t;
-                    Native.PlaceAboveDesktop(hwnd);
-                }
-            }
-            catch (Exception ex) { App.LogError(ex); }
-        }
-
         /// <summary>
         /// "Masaüstünü göster" bütün pencereleri küçültüyor; çitler masaüstü
         /// parçası olduğu için küçülmemeli, yerinde kalmalı.
@@ -304,7 +261,7 @@ namespace ModernFences
 
         public void NudgeZOrder()
         {
-            if (_peek || _pinned) return;
+            if (_peek) return;
             // Bekçi artık koşulsuz çalıştığı için, taşıma/boyutlandırma
             // sırasında araya girmesin.
             if (Mouse.LeftButton == MouseButtonState.Pressed) return;
@@ -539,9 +496,7 @@ namespace ModernFences
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            // Masaüstüne sabitlenmişken z-sırasına karışılmaz: pencere
-            // zaten masaüstünün çocuğu, kardeşleri arasında durur.
-            if (msg == WM_WINDOWPOSCHANGING && !_peek && !_pinned)
+            if (msg == WM_WINDOWPOSCHANGING && !_peek)
             {
                 var wp = (WINDOWPOS)Marshal.PtrToStructure(lParam, typeof(WINDOWPOS));
                 // "En alt" yerine "masaüstünün hemen üstü": en altta durunca
@@ -1351,22 +1306,6 @@ namespace ModernFences
                 _app.SaveConfig();
             };
             menu.Items.Add(startItem);
-
-            var pinItem = new MenuItem
-            {
-                Header = "Masaüstüne Sabitle (deneysel)",
-                IsCheckable = true,
-                IsChecked = _app.Config.PinToDesktop,
-                ToolTip = "Çitleri masaüstü penceresinin içine alır: \"Masaüstünü göster\" "
-                        + "onları gizleyemez ve hiçbir pencerenin önüne çıkamazlar."
-            };
-            pinItem.Click += (s, ev) =>
-            {
-                _app.Config.PinToDesktop = pinItem.IsChecked;
-                _app.ApplyDesktopPinAll();
-                _app.SaveConfig();
-            };
-            menu.Items.Add(pinItem);
 
             menu.Items.Add(MenuItem2("Tanılama…", ShowDiagnostics));
             menu.Items.Add(MenuSeparator());
