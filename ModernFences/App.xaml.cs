@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -85,16 +86,50 @@ namespace ModernFences
             "ModernFences");
         public static readonly string StoreDir = Path.Combine(BaseDir, "Depo");
         private static readonly string ConfigPath = Path.Combine(BaseDir, "config.txt");
+        private static readonly string BackupPath = Path.Combine(BaseDir, "config.bak");
+        public static readonly string LogPath = Path.Combine(BaseDir, "hata.log");
 
         public AppConfig Config { get; private set; }
         private readonly List<MainWindow> _windows = new List<MainWindow>();
         private DispatcherTimer _saveTimer;
+        private DispatcherTimer _peekTimer;
         private bool _allHidden;
         private Forms.NotifyIcon _tray;
+
+        // Config listeleri UI ve izleyici (watcher) iş parçacığı arasında paylaşılır
+        private readonly object _cfgLock = new object();
+        // config.txt okunamadıysa açılışta üzerine YAZMA (kullanıcının düzeni kaybolmasın)
+        private bool _configLoadFailed;
+        // Tek örnek (single instance) kilidi
+        private static Mutex _instanceMutex;
+        // Üst üste hata penceresi açılmasını önle
+        private int _errorPopups;
+        // Uygulamanın masaüstüne kendi koyduğu dosyalar kurallardan muaf tutulur
+        private readonly Dictionary<string, DateTime> _ruleSkip =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+
+            // --- Tek örnek: ikinci kopya config.txt'yi ezmesin ---
+            bool isFirst = true;
+            try { _instanceMutex = new Mutex(true, @"Local\ModernFences.SingleInstance", out isFirst); }
+            catch { isFirst = true; }
+            if (!isFirst)
+            {
+                MessageBox.Show(
+                    "Modern Fences zaten çalışıyor.\n\nSimgesi, saatin yanındaki bildirim alanında.",
+                    "Modern Fences", MessageBoxButton.OK, MessageBoxImage.Information);
+                Shutdown();
+                return;
+            }
+
+            // --- Beklenmeyen hatalar: kaydet, uygulamayı ayakta tut ---
+            DispatcherUnhandledException += OnDispatcherError;
+            AppDomain.CurrentDomain.UnhandledException +=
+                (s, ev) => LogError(ev.ExceptionObject as Exception);
+
             Directory.CreateDirectory(BaseDir);
             Directory.CreateDirectory(StoreDir);
 
@@ -105,12 +140,53 @@ namespace ModernFences
             foreach (var d in Config.Fences.ToArray())
                 OpenFence(d);
 
-            SaveConfig();
+            // Ayar dosyası okunamadıysa üzerine yazma; kullanıcı düzeltebilsin.
+            if (!_configLoadFailed) SaveConfig();
             SetupHotkeys();
             StartDesktopWatcher();
             SetupTray();
             if (Config.DoubleClickHide) InstallMouseHook();
             ApplyPageVisibility();
+
+            // Program başka bir klasöre taşınmışsa kayıt defterindeki
+            // "Windows ile başlat" yolu eskimiş olur; tazele.
+            if (Config.StartWithWindows) SetStartup(true);
+
+            if (_configLoadFailed)
+                MessageBox.Show(
+                    "Ayar dosyası okunamadı, bu yüzden üzerine yazılmadı.\n\n" +
+                    "Bozuk kopya aynı klasörde 'config.bozuk-*.txt' adıyla saklandı:\n" + BaseDir,
+                    "Modern Fences", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        private void OnDispatcherError(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            LogError(e.Exception);
+            e.Handled = true;                 // uygulama çökmesin
+            if (_errorPopups >= 3) return;    // aynı hata tekrarlıyorsa sessizce kaydet
+            _errorPopups++;
+            try
+            {
+                MessageBox.Show(
+                    "Beklenmeyen bir hata oluştu, ayrıntısı kaydedildi:\n" + LogPath +
+                    "\n\n" + e.Exception.Message,
+                    "Modern Fences", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch { }
+        }
+
+        public static void LogError(Exception ex)
+        {
+            if (ex == null) return;
+            try
+            {
+                Directory.CreateDirectory(BaseDir);
+                File.AppendAllText(LogPath,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " +
+                    ex.GetType().Name + ": " + ex.Message + Environment.NewLine +
+                    ex.StackTrace + Environment.NewLine + Environment.NewLine);
+            }
+            catch { }
         }
 
         // ================= TEPSİ (TRAY) SİMGESİ =================
@@ -136,6 +212,16 @@ namespace ModernFences
 
                 menu.Items.Add("Anlık Görüntü…").Click += (s, e) =>
                     SnapshotDialog.Show(this);
+
+                menu.Items.Add("Yetim Öğeleri Kurtar…").Click += (s, e) =>
+                {
+                    int n = RecoverOrphanStores();
+                    MessageBox.Show(
+                        n == 0
+                            ? "Sahipsiz öğe bulunamadı."
+                            : n + " öğe masaüstüne kurtarıldı.",
+                        "Modern Fences");
+                };
 
                 var dbl = new Forms.ToolStripMenuItem("Masaüstüne çift tıkla gizle")
                 {
@@ -165,27 +251,35 @@ namespace ModernFences
             catch { }
         }
 
+        // Sayfa ve sekme kurallarına uyarak göster/gizle
         private void ShowAllFences()
         {
             _allHidden = false;
-            foreach (var w in _windows) w.Show();
+            ApplyPageVisibility();
         }
 
         private void HideAllFences()
         {
             _allHidden = true;
-            foreach (var w in _windows) w.Hide();
+            ApplyPageVisibility();
         }
 
-        private void ExitApp()
+        // Çıkış: bekleyen kayıt varsa önce onu diske yaz
+        public void ExitApp()
         {
-            SaveConfig();
+            FlushPendingSave();
             Shutdown();
+        }
+
+        private void FlushPendingSave()
+        {
+            try { if (_saveTimer != null) _saveTimer.Stop(); } catch { }
+            SaveConfig();
         }
 
         private static Drawing.Icon MakeTrayIcon()
         {
-            var bmp = new Drawing.Bitmap(32, 32);
+            using (var bmp = new Drawing.Bitmap(32, 32))
             using (var g = Drawing.Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -199,8 +293,15 @@ namespace ModernFences
                     g.FillRectangle(b, 7, 18, 7, 5);
                     g.FillRectangle(b, 18, 18, 7, 5);
                 }
+                // GetHicon handle'ı GDI'dan gelir; kopyasını alıp handle'ı serbest bırak
+                IntPtr h = bmp.GetHicon();
+                try
+                {
+                    using (var tmp = Drawing.Icon.FromHandle(h))
+                        return (Drawing.Icon)tmp.Clone();
+                }
+                finally { Native.DestroyIconHandle(h); }
             }
-            return Drawing.Icon.FromHandle(bmp.GetHicon());
         }
 
         public IEnumerable<FenceData> AllFences { get { return Config.Fences; } }
@@ -235,45 +336,138 @@ namespace ModernFences
                 Y = 140 + _windows.Count * 32,
                 Page = Config.CurrentPage
             };
-            Config.Fences.Add(d);
+            lock (_cfgLock) Config.Fences.Add(d);
             OpenFence(d);
             SaveConfig();
         }
 
         public void RemoveFence(MainWindow window, FenceData d)
         {
+            string leftover = null;
+
             // Portal ise gerçek klasöre DOKUNMA; sadece çiti kaldır.
             if (string.IsNullOrEmpty(d.PortalPath))
             {
                 try
                 {
                     string store = StorePathFor(d);
-                    string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-                    foreach (var dir in Directory.GetDirectories(store))
-                        SafeMove(dir, Path.Combine(desktop, Path.GetFileName(dir)), true);
-                    foreach (var file in Directory.GetFiles(store))
-                        SafeMove(file, Path.Combine(desktop, Path.GetFileName(file)), false);
-                    Directory.Delete(store, true);
+                    int failed = 0;
+                    failed += MoveAllToDesktop(store);
+                    // Tek bir öğe bile taşınamadıysa depoyu SİLME: dosyalar kaybolmasın.
+                    if (failed == 0) { try { Directory.Delete(store, true); } catch { } }
+                    else leftover = store;
                 }
-                catch { }
+                catch (Exception ex) { LogError(ex); }
             }
 
-            // Bu çiti hedefleyen kuralları da temizle
-            Config.Rules.RemoveAll(r => r.TargetId == d.Id);
-
-            Config.Fences.Remove(d);
+            string group = d.GroupId;
+            lock (_cfgLock)
+            {
+                // Bu çiti hedefleyen kuralları da temizle
+                Config.Rules.RemoveAll(r => r.TargetId == d.Id);
+                Config.Fences.Remove(d);
+            }
             SaveConfig();
-            window.Close(); // son pencereyse OnLastWindowClose ile uygulama kapanır
+            window.Close();
+
+            // Gruptan bir sekme gittiyse kalanlardan biri görünür olsun
+            if (!string.IsNullOrEmpty(group)) ApplyPageVisibility();
+
+            if (leftover != null)
+                MessageBox.Show(
+                    "Bazı öğeler masaüstüne taşınamadı (dosya açık olabilir).\n\n" +
+                    "Hâlâ şu klasörde duruyorlar:\n" + leftover + "\n\n" +
+                    "Tepsi menüsündeki \"Yetim Öğeleri Kurtar\" ile sonra kurtarabilirsin.",
+                    "Modern Fences", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        // Bir depo klasöründeki her şeyi masaüstüne taşır; taşınamayan öğe sayısını döndürür.
+        private int MoveAllToDesktop(string store)
+        {
+            int failed = 0;
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            foreach (var dir in Directory.GetDirectories(store))
+            {
+                try
+                {
+                    string dst = Unique(Path.Combine(desktop, Path.GetFileName(dir)), true);
+                    SuppressRuleFor(dst);
+                    MovePath(dir, dst, true);
+                }
+                catch (Exception ex) { failed++; LogError(ex); }
+            }
+            foreach (var file in Directory.GetFiles(store))
+            {
+                try
+                {
+                    string dst = Unique(Path.Combine(desktop, Path.GetFileName(file)), false);
+                    SuppressRuleFor(dst);
+                    MovePath(file, dst, false);
+                }
+                catch (Exception ex) { failed++; LogError(ex); }
+            }
+            return failed;
+        }
+
+        // Hiçbir çite bağlı olmayan depo klasörlerindeki öğeleri masaüstüne kurtarır.
+        public int RecoverOrphanStores()
+        {
+            int recovered = 0;
+            try
+            {
+                var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                lock (_cfgLock)
+                    foreach (var f in Config.Fences) live.Add(f.Id);
+
+                foreach (var dir in Directory.GetDirectories(StoreDir))
+                {
+                    if (live.Contains(Path.GetFileName(dir))) continue;
+                    int before = Directory.GetFiles(dir).Length + Directory.GetDirectories(dir).Length;
+                    int failed = MoveAllToDesktop(dir);
+                    recovered += before - failed;
+                    if (failed == 0) { try { Directory.Delete(dir, true); } catch { } }
+                }
+            }
+            catch (Exception ex) { LogError(ex); }
+            return recovered;
+        }
+
+        // ---- Kural muafiyeti: uygulamanın masaüstüne koyduğu dosyayı kural geri çekmesin ----
+        public void SuppressRuleFor(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            lock (_ruleSkip) { _ruleSkip[path] = DateTime.UtcNow.AddSeconds(30); }
+        }
+
+        private bool IsRuleSuppressed(string path)
+        {
+            lock (_ruleSkip)
+            {
+                if (_ruleSkip.Count == 0) return false;
+                var now = DateTime.UtcNow;
+                var dead = new List<string>();
+                foreach (var kv in _ruleSkip) if (kv.Value < now) dead.Add(kv.Key);
+                foreach (var k in dead) _ruleSkip.Remove(k);
+                DateTime until;
+                return _ruleSkip.TryGetValue(path, out until) && until >= now;
+            }
         }
 
         // --- Ortak yardımcılar ---
         public static string Unique(string path)
         {
+            return Unique(path, Directory.Exists(path));
+        }
+
+        // isDir: hedef bir KLASÖR mü? Klasör adında nokta varsa ("proje v1.2")
+        // uzantı gibi bölünmemesi için ayrı ele alınır.
+        public static string Unique(string path, bool isDir)
+        {
             if (!File.Exists(path) && !Directory.Exists(path))
                 return path;
             string dir = Path.GetDirectoryName(path);
-            string name = Path.GetFileNameWithoutExtension(path);
-            string ext = Path.GetExtension(path);
+            string name = isDir ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path);
+            string ext = isDir ? "" : Path.GetExtension(path);
             int i = 1;
             string candidate;
             do
@@ -284,11 +478,44 @@ namespace ModernFences
             return candidate;
         }
 
-        public static void SafeMove(string src, string dst, bool isDir)
+        public static string SafeMove(string src, string dst, bool isDir)
         {
-            dst = Unique(dst);
-            if (isDir) Directory.Move(src, dst);
-            else File.Move(src, dst);
+            dst = Unique(dst, isDir);
+            MovePath(src, dst, isDir);
+            return dst;
+        }
+
+        // Taşı; aynı disk değilse (Move IOException verir) kopyala+sil ile sürdür.
+        public static void MovePath(string src, string dst, bool isDir)
+        {
+            try
+            {
+                if (isDir) Directory.Move(src, dst);
+                else File.Move(src, dst);
+                return;
+            }
+            catch (IOException) { }                     // farklı disk / sürücü
+            catch (UnauthorizedAccessException) { }     // Move izni yok, kopyalama olabilir
+
+            if (isDir)
+            {
+                CopyDirectory(src, dst);
+                Directory.Delete(src, true);
+            }
+            else
+            {
+                File.Copy(src, dst, false);
+                File.Delete(src);
+            }
+        }
+
+        private static void CopyDirectory(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (var f in Directory.GetFiles(src))
+                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), false);
+            foreach (var d in Directory.GetDirectories(src))
+                CopyDirectory(d, Path.Combine(dst, Path.GetFileName(d)));
         }
 
         // --- Yapılandırma (harici kütüphane olmadan basit metin biçimi) ---
@@ -305,11 +532,58 @@ namespace ModernFences
 
         private AppConfig LoadConfig()
         {
-            var cfg = new AppConfig();
+            _configLoadFailed = false;
+
+            string[] lines = null;
+            string source = ConfigPath;
             try
             {
-                if (!File.Exists(ConfigPath)) return cfg;
-                foreach (var line in File.ReadAllLines(ConfigPath))
+                if (File.Exists(ConfigPath)) lines = File.ReadAllLines(ConfigPath);
+            }
+            catch (Exception ex) { LogError(ex); _configLoadFailed = true; }
+
+            // config.txt yok veya okunamadıysa yedeği dene
+            if (lines == null || (lines.Length == 0 && File.Exists(BackupPath)))
+            {
+                try
+                {
+                    if (File.Exists(BackupPath)) { lines = File.ReadAllLines(BackupPath); source = BackupPath; }
+                }
+                catch (Exception ex) { LogError(ex); }
+            }
+            if (lines == null) return new AppConfig();
+
+            var cfg = new AppConfig();
+            int bad = ParseConfig(cfg, lines);
+            if (bad > 0 || (cfg.Fences.Count == 0 && lines.Length > 3))
+            {
+                _configLoadFailed = true;
+                QuarantineConfig(source);
+            }
+            return cfg;
+        }
+
+        // Bozuk ayar dosyasının bir kopyasını saklar (üzerine yazılsa bile elde kalsın).
+        private static void QuarantineConfig(string source)
+        {
+            try
+            {
+                if (!File.Exists(source)) return;
+                string dst = Path.Combine(BaseDir,
+                    "config.bozuk-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
+                File.Copy(source, dst, true);
+            }
+            catch { }
+        }
+
+        // Satırları ayrıştırır; okunamayan satır sayısını döndürür (biri bozuksa
+        // gerisi yine yüklenir, böylece tek bozuk satır tüm düzeni götürmez).
+        private static int ParseConfig(AppConfig cfg, string[] lines)
+        {
+            int bad = 0;
+            foreach (var line in lines)
+            {
+                try
                 {
                     if (line.StartsWith("STARTWITHWINDOWS="))
                     {
@@ -387,16 +661,40 @@ namespace ModernFences
                             }
                             cfg.Fences.Add(fd);
                         }
+                        else bad++;
                     }
                 }
+                catch (Exception ex) { bad++; LogError(ex); }
             }
-            catch { }
-            return cfg;
+            return bad;
         }
 
         public void SaveConfig()
         {
             try
+            {
+                string text = BuildConfigText();
+                string tmp = ConfigPath + ".tmp";
+                File.WriteAllText(tmp, text);
+                try
+                {
+                    if (File.Exists(ConfigPath)) File.Replace(tmp, ConfigPath, BackupPath, true);
+                    else File.Move(tmp, ConfigPath);
+                }
+                catch (Exception)
+                {
+                    // File.Replace her dosya sisteminde çalışmaz: elle sırayla yap
+                    try { if (File.Exists(ConfigPath)) File.Copy(ConfigPath, BackupPath, true); } catch { }
+                    if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
+                    File.Move(tmp, ConfigPath);
+                }
+            }
+            catch (Exception ex) { LogError(ex); }
+        }
+
+        private string BuildConfigText()
+        {
+            lock (_cfgLock)
             {
                 var sb = new StringBuilder();
                 sb.AppendLine("STARTWITHWINDOWS=" + (Config.StartWithWindows ? "1" : "0"));
@@ -434,16 +732,16 @@ namespace ModernFences
                         "RULE", Uri.EscapeDataString(r.Ext ?? ""), r.TargetId ?? "",
                         Uri.EscapeDataString(r.Pattern ?? "")));
                 }
+                // Elle sıra her zaman saklanır: sıralama türü değişip geri dönülürse kaybolmasın
                 foreach (var f in Config.Fences)
                 {
-                    if (f.Sort != 2 || f.Order == null || f.Order.Count == 0) continue;
+                    if (f.Order == null || f.Order.Count == 0) continue;
                     var esc = new List<string>();
                     foreach (var n in f.Order) esc.Add(Uri.EscapeDataString(n));
                     sb.AppendLine("ORDER|" + f.Id + "|" + string.Join(",", esc));
                 }
-                File.WriteAllText(ConfigPath, sb.ToString());
+                return sb.ToString();
             }
-            catch { }
         }
 
         private static int ParseInt(string s, int def)
@@ -520,13 +818,17 @@ namespace ModernFences
         public void PeekAll()
         {
             foreach (var w in _windows) w.Peek(true);
-            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-            t.Tick += (s, e) =>
+            if (_peekTimer == null)
             {
-                t.Stop();
-                foreach (var w in _windows) w.Peek(false);
-            };
-            t.Start();
+                _peekTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+                _peekTimer.Tick += (s, e) =>
+                {
+                    _peekTimer.Stop();
+                    foreach (var w in _windows) w.Peek(false);
+                };
+            }
+            _peekTimer.Stop();   // üst üste basılırsa süre baştan başlar
+            _peekTimer.Start();
         }
 
         // ================= OTOMATİK KURALLAR (masaüstü izleyici) ===============
@@ -564,29 +866,44 @@ namespace ModernFences
             {
                 if (Directory.Exists(path)) return; // sadece dosyalar
 
+                // Uygulamanın kendi koyduğu dosyayı ("Masaüstüne Çıkar") geri çekme
+                if (IsRuleSuppressed(path)) return;
+
+                // Listeler UI tarafında değişebilir: kopya üzerinde çalış
+                RuleData[] rules;
+                FenceData[] fences;
+                lock (_cfgLock)
+                {
+                    rules = Config.Rules.ToArray();
+                    fences = Config.Fences.ToArray();
+                }
+
                 RuleData rule = null;
-                foreach (var r in Config.Rules)
+                foreach (var r in rules)
                     if (RuleMatches(r, path)) { rule = r; break; }
                 if (rule == null) return;
 
                 FenceData target = null;
-                foreach (var f in Config.Fences)
+                foreach (var f in fences)
                     if (f.Id == rule.TargetId && string.IsNullOrEmpty(f.PortalPath)) { target = f; break; }
                 if (target == null) return;
 
                 string store = StorePathFor(target);
-                string dst = Unique(Path.Combine(store, Path.GetFileName(path)));
+                string dst = Unique(Path.Combine(store, Path.GetFileName(path)), false);
 
                 // Dosya yeni oluşmuş olabilir, kilitliyse birkaç kez dene
-                for (int i = 0; i < 6; i++)
+                bool moved = false;
+                for (int i = 0; i < 6 && !moved; i++)
                 {
-                    try { File.Move(path, dst); break; }
+                    try { MovePath(path, dst, false); moved = true; }
                     catch { System.Threading.Thread.Sleep(300); }
                 }
+                if (!moved) return;
 
-                Dispatcher.Invoke(new Action(() => RefreshFence(target.Id)));
+                string tid = target.Id;
+                Dispatcher.BeginInvoke(new Action(() => RefreshFence(tid)));
             }
-            catch { }
+            catch (Exception ex) { LogError(ex); }
         }
 
         // Şu an masaüstünde DURAN dosyaları kurallara göre yerleştir
@@ -596,24 +913,32 @@ namespace ModernFences
             try
             {
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                RuleData[] rules;
+                FenceData[] fences;
+                lock (_cfgLock)
+                {
+                    rules = Config.Rules.ToArray();
+                    fences = Config.Fences.ToArray();
+                }
+
                 foreach (var file in Directory.GetFiles(desktop))
                 {
                     RuleData rule = null;
-                    foreach (var r in Config.Rules)
+                    foreach (var r in rules)
                         if (RuleMatches(r, file)) { rule = r; break; }
                     if (rule == null) continue;
 
                     FenceData target = null;
-                    foreach (var f in Config.Fences)
+                    foreach (var f in fences)
                         if (f.Id == rule.TargetId && string.IsNullOrEmpty(f.PortalPath)) { target = f; break; }
                     if (target == null) continue;
 
-                    string dst = Unique(Path.Combine(StorePathFor(target), Path.GetFileName(file)));
-                    try { File.Move(file, dst); moved++; RefreshFence(target.Id); }
-                    catch { }
+                    string dst = Unique(Path.Combine(StorePathFor(target), Path.GetFileName(file)), false);
+                    try { MovePath(file, dst, false); moved++; RefreshFence(target.Id); }
+                    catch (Exception ex) { LogError(ex); }
                 }
             }
-            catch { }
+            catch (Exception ex) { LogError(ex); }
             return moved;
         }
 
@@ -764,10 +1089,38 @@ namespace ModernFences
                 Page = source.Page,
                 X = (int)x, Y = (int)y, Width = (int)w, Height = (int)h
             };
-            Config.Fences.Add(d);
+            lock (_cfgLock) Config.Fences.Add(d);
             OpenFence(d);
             ShowTab(source.GroupId, d.Id, x, y, w, h);
             SaveConfig();
+        }
+
+        // Sekmeyi gruptan ayır: kalan sekmelerden biri yeniden görünür olmalı,
+        // yoksa gizli kalıp erişilemez hâle geliyordu.
+        public void DetachTab(FenceData d)
+        {
+            lock (_cfgLock) d.GroupId = "";
+            SaveConfig();
+            ApplyPageVisibility();
+        }
+
+        // ---- Kurallar (kilitli erişim) ----
+        public void AddRule(RuleData r)
+        {
+            lock (_cfgLock) Config.Rules.Add(r);
+            SaveConfig();
+            RestartDesktopWatcher();
+        }
+
+        public void RemoveRuleAt(int index)
+        {
+            lock (_cfgLock)
+            {
+                if (index < 0 || index >= Config.Rules.Count) return;
+                Config.Rules.RemoveAt(index);
+            }
+            SaveConfig();
+            RestartDesktopWatcher();
         }
 
         // ================= MASAÜSTÜNE ÇİFT TIK → GİZLE =================
@@ -857,6 +1210,8 @@ namespace ModernFences
 
         protected override void OnExit(ExitEventArgs e)
         {
+            // Pencere menüsündeki "Çık" da dahil, her çıkışta son düzen diske yazılsın
+            try { if (Config != null) FlushPendingSave(); } catch { }
             try
             {
                 if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook);
@@ -867,7 +1222,19 @@ namespace ModernFences
                     _hotkeySource.Dispose();
                 }
                 if (_desktopWatcher != null) _desktopWatcher.Dispose();
-                if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+                if (_tray != null)
+                {
+                    _tray.Visible = false;
+                    var ico = _tray.Icon;
+                    _tray.Dispose();
+                    if (ico != null) ico.Dispose();
+                }
+                if (_instanceMutex != null)
+                {
+                    try { _instanceMutex.ReleaseMutex(); } catch { }
+                    _instanceMutex.Dispose();
+                    _instanceMutex = null;
+                }
             }
             catch { }
             base.OnExit(e);
@@ -981,6 +1348,12 @@ namespace ModernFences
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        // Bitmap.GetHicon gibi dışarıdan gelen handle'ları serbest bırakmak için
+        public static void DestroyIconHandle(IntPtr hIcon)
+        {
+            try { if (hIcon != IntPtr.Zero) DestroyIcon(hIcon); } catch { }
+        }
+
         private const uint SHGFI_ICON = 0x000000100;
         private const uint SHGFI_LARGEICON = 0x000000000;
         private const uint SHGFI_SYSICONINDEX = 0x000004000;
@@ -1024,8 +1397,48 @@ namespace ModernFences
             catch { return null; }
         }
 
-        // İstenen boyuta göre yüksek kaliteli ikon
+        // İkon önbelleği: her yenilemede kabuk (shell) ikonunu yeniden çıkarmak
+        // pahalıdır; ayar penceresindeki her hareket yeniden yükleme tetikliyordu.
+        private static readonly Dictionary<string, ImageSource> _iconCache =
+            new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
+        private const int IconCacheLimit = 500;
+
+        public static void ClearIconCache()
+        {
+            lock (_iconCache) _iconCache.Clear();
+        }
+
+        // İstenen boyuta göre yüksek kaliteli ikon (önbellekli)
         public static ImageSource GetIconSource(string path, int size)
+        {
+            string key = null;
+            try
+            {
+                long stamp = 0;
+                try { if (File.Exists(path)) stamp = File.GetLastWriteTimeUtc(path).Ticks; }
+                catch { }
+                key = path + "|" + size + "|" + stamp;
+                lock (_iconCache)
+                {
+                    ImageSource hit;
+                    if (_iconCache.TryGetValue(key, out hit)) return hit;
+                }
+            }
+            catch { key = null; }
+
+            var loaded = LoadIconSource(path, size);
+            if (loaded != null && key != null)
+            {
+                lock (_iconCache)
+                {
+                    if (_iconCache.Count >= IconCacheLimit) _iconCache.Clear();
+                    _iconCache[key] = loaded;
+                }
+            }
+            return loaded;
+        }
+
+        private static ImageSource LoadIconSource(string path, int size)
         {
             try
             {
@@ -1176,8 +1589,8 @@ namespace ModernFences
             panel.Children.Add(Row("Koyuluk (0=şeffaf)", a));
 
             panel.Children.Add(Section("Boyut"));
-            var ws = MakeSlider(180, 900, d.Width);
-            var hs = MakeSlider(120, 1000, d.Height);
+            var ws = MakeSlider(180, 1600, d.Width);
+            var hs = MakeSlider(120, 2000, d.Height);
             panel.Children.Add(Row("Genişlik", ws));
             panel.Children.Add(Row("Yükseklik", hs));
 
@@ -1364,9 +1777,7 @@ namespace ModernFences
                 int i = list.SelectedIndex;
                 if (i >= 0 && i < app.Config.Rules.Count)
                 {
-                    app.Config.Rules.RemoveAt(i);
-                    app.SaveConfig();
-                    app.RestartDesktopWatcher();
+                    app.RemoveRuleAt(i);
                     refresh();
                 }
             };
@@ -1396,10 +1807,15 @@ namespace ModernFences
                 if (string.IsNullOrEmpty(ext) && string.IsNullOrEmpty(pat)) return;
                 if (!string.IsNullOrEmpty(ext) && !ext.StartsWith(".")) ext = "." + ext;
                 var item = fenceCombo.SelectedItem as ComboBoxItem;
-                if (item == null) return;
-                app.Config.Rules.Add(new RuleData { Ext = ext, Pattern = pat, TargetId = (string)item.Tag });
-                app.SaveConfig();
-                app.RestartDesktopWatcher();
+                if (item == null)
+                {
+                    MessageBox.Show(
+                        "Kuralın taşıyacağı bir hedef çit yok.\n\n" +
+                        "Önce normal (portal olmayan) bir pencere oluşturun.",
+                        "Otomatik Kurallar");
+                    return;
+                }
+                app.AddRule(new RuleData { Ext = ext, Pattern = pat, TargetId = (string)item.Tag });
                 refresh();
             };
             addRow.Children.Add(extBox);

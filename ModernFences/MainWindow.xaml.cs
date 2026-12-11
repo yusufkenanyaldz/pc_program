@@ -18,6 +18,11 @@ namespace ModernFences
         private bool _contentVisible = true;
         private bool _peek;
         private System.IO.FileSystemWatcher _portalWatcher;
+        // Kartların görünümünü etkileyen ayarların son hâli; değişmedikçe
+        // ikonlar diskten yeniden okunmaz (ayar penceresi akıcı kalsın).
+        private string _itemsSignature;
+        private const double HeaderHeight = 40;
+        private const double TabStripHeight = 26;
 
         // öğe sürükle-bırak (yeniden dizme)
         private Point _dragStart;
@@ -38,6 +43,29 @@ namespace ModernFences
             Top = _data.Y;
             Width = _data.Width;
             if (_contentVisible) Height = _data.Height;
+            ClampToScreen();
+        }
+
+        // Ekran kurulumu değişince (monitör çıkarılınca, çözünürlük düşünce)
+        // çit görünmeyen bir koordinatta kalabiliyordu; görünür alana çek.
+        private void ClampToScreen()
+        {
+            try
+            {
+                double vl = SystemParameters.VirtualScreenLeft;
+                double vt = SystemParameters.VirtualScreenTop;
+                double vw = SystemParameters.VirtualScreenWidth;
+                double vh = SystemParameters.VirtualScreenHeight;
+                if (vw <= 0 || vh <= 0) return;
+
+                if (Width > vw) Width = vw;
+                if (Left < vl) Left = vl;
+                if (Top < vt) Top = vt;
+                if (Left + Width > vl + vw) Left = vl + vw - Width;
+                // Başlık çubuğu her zaman erişilebilir kalsın
+                if (Top + HeaderHeight > vt + vh) Top = vt + vh - HeaderHeight;
+            }
+            catch { }
         }
 
         // Sekme şeridini güncelle (grup üyeleri)
@@ -79,6 +107,7 @@ namespace ModernFences
             Left = data.X;
             Top = data.Y;
             BaslikYazi.Text = data.Title;
+            ClampToScreen();
 
             // Fare ile aç/kapat (auto-hide)
             MouseEnter += (s, e) => { if (_data.AutoHide && !_contentVisible) SetContentVisible(true); };
@@ -117,7 +146,7 @@ namespace ModernFences
             Width = _data.Width;
 
             RefreshTabs();
-            LoadItems();
+            if (ItemsSignature() != _itemsSignature) LoadItems();
 
             bool show;
             if (_data.AutoHide) show = IsMouseOver;      // fare üstündeyse açık
@@ -129,8 +158,28 @@ namespace ModernFences
         {
             _contentVisible = visible;
             Icerik.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            Height = visible ? (_data.Height > 60 ? _data.Height : 420) : 40;
+            Height = visible ? (_data.Height > 60 ? _data.Height : 420) : CollapsedHeight;
             CollapseBtn.Content = visible ? "—" : "▢";
+
+            // Daralmış hâlde görünmez boyutlandırma tutamakları başlık
+            // düğmelerinin (✕ / — / ➕) üstüne binip tıklamayı yiyordu.
+            var vis = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (ThumbRight != null) ThumbRight.Visibility = vis;
+            if (ThumbBottom != null) ThumbBottom.Visibility = vis;
+            if (ThumbCorner != null) ThumbCorner.Visibility = vis;
+        }
+
+        // Daralmışken pencere yüksekliği: başlık + (varsa) sekme şeridi.
+        // Sabit 40 px, sekmeli kutularda başlığı kırpıyordu.
+        private double CollapsedHeight
+        {
+            get
+            {
+                double tabs = 0;
+                if (TabStrip != null && TabStrip.Visibility == Visibility.Visible)
+                    tabs = TabStrip.ActualHeight > 1 ? TabStrip.ActualHeight : TabStripHeight;
+                return HeaderHeight + tabs;
+            }
         }
 
         protected override void OnSourceInitialized(EventArgs e)
@@ -188,27 +237,55 @@ namespace ModernFences
             }
             else source = _app.StorePathFor(_data);
 
-            var dirs = Directory.GetDirectories(source);
-            var files = Directory.GetFiles(source);
+            string[] dirs, files;
+            try
+            {
+                dirs = Directory.GetDirectories(source);
+                files = Directory.GetFiles(source);
+            }
+            catch (Exception ex)
+            {
+                // Erişim izni olmayan bir portal klasörü uygulamayı çökertiyordu
+                App.LogError(ex);
+                ShowHint("Klasör okunamadı:\n" + ex.Message);
+                _itemsSignature = ItemsSignature();
+                return;
+            }
+
+            Array.Sort(dirs, CompareEntries);
+            Array.Sort(files, CompareEntries);
 
             var entries = new System.Collections.Generic.List<string>();
-            if (_data.Sort == 2) // elle sıralama
-            {
-                entries.AddRange(dirs);
-                entries.AddRange(files);
-                entries.Sort((x, y) => OrderIndex(x).CompareTo(OrderIndex(y)));
-            }
-            else
-            {
-                Array.Sort(dirs, CompareEntries);
-                Array.Sort(files, CompareEntries);
-                entries.AddRange(dirs);
-                entries.AddRange(files);
-            }
+            entries.AddRange(dirs);
+            entries.AddRange(files);
+            if (_data.Sort == 2) ApplyManualOrder(entries);
 
             foreach (var e in entries) AddCard(e);
             if (entries.Count == 0)
                 ShowHint("Program, klasör veya dosyaları buraya sürükleyin");
+
+            _itemsSignature = ItemsSignature();
+        }
+
+        // Elle sıralama kararlı olmalı: listede adı geçmeyen yeni öğeler
+        // her yenilemede yer değiştiriyordu; artık alfabetik sıralarını
+        // koruyarak sona ekleniyorlar.
+        private void ApplyManualOrder(System.Collections.Generic.List<string> entries)
+        {
+            var original = new System.Collections.Generic.Dictionary<string, int>();
+            for (int i = 0; i < entries.Count; i++) original[entries[i]] = i;
+            entries.Sort((x, y) =>
+            {
+                int c = OrderIndex(x).CompareTo(OrderIndex(y));
+                return c != 0 ? c : original[x].CompareTo(original[y]);
+            });
+        }
+
+        private string ItemsSignature()
+        {
+            string order = (_data.Order == null) ? "" : string.Join(",", _data.Order.ToArray());
+            return _data.IconSize + "|" + (_data.IconTint ? 1 : 0) + "|" + _data.IconFade
+                 + "|" + _data.Sort + "|" + _data.PortalPath + "|" + order;
         }
 
         private int OrderIndex(string path)
@@ -390,7 +467,7 @@ namespace ModernFences
 
             try
             {
-                string dst = App.Unique(Path.Combine(Path.GetDirectoryName(path), input.Trim() + ext));
+                string dst = App.Unique(Path.Combine(Path.GetDirectoryName(path), input.Trim() + ext), isDir);
                 if (isDir) Directory.Move(path, dst);
                 else File.Move(path, dst);
                 LoadItems();
@@ -401,12 +478,27 @@ namespace ModernFences
         private void MoveToDesktop(string path, Border card)
         {
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            bool isDir = Directory.Exists(path);
             try
             {
-                App.SafeMove(path, Path.Combine(desktop, Path.GetFileName(path)), Directory.Exists(path));
+                string dst = App.Unique(Path.Combine(desktop, Path.GetFileName(path)), isDir);
+                // Aynı uzantıya bakan bir otomatik kural varsa dosyayı anında
+                // geri çekiyordu; bu yolu kısa süre kurallardan muaf tut.
+                _app.SuppressRuleFor(dst);
+                App.MovePath(path, dst, isDir);
                 RemoveCard(card);
             }
             catch (Exception ex) { MessageBox.Show("Masaüstüne taşınamadı: " + ex.Message); }
+        }
+
+        private void OpenStoreFolder()
+        {
+            try
+            {
+                string target = IsPortal ? _data.PortalPath : _app.StorePathFor(_data);
+                Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+            }
+            catch (Exception ex) { MessageBox.Show("Klasör açılamadı: " + ex.Message); }
         }
 
         private void DeleteFromDisk(string path, Border card)
@@ -490,14 +582,16 @@ namespace ModernFences
                 {
                     string name = Path.GetFileName(src.TrimEnd(
                         Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                    string dst = App.Unique(Path.Combine(store, name));
-                    if (Directory.Exists(src)) Directory.Move(src, dst);
-                    else File.Move(src, dst);
+                    bool isDir = Directory.Exists(src);
+                    string dst = App.Unique(Path.Combine(store, name), isDir);
+                    // Farklı diskten gelen öğe için kopyala+sil'e düşer
+                    App.MovePath(src, dst, isDir);
                 }
                 catch (Exception ex)
                 {
+                    App.LogError(ex);
                     MessageBox.Show(
-                        "Taşınamadı. Dosya açık olabilir ya da farklı bir diskte olabilir.\n\n" + ex.Message,
+                        "Taşınamadı. Dosya başka bir programda açık olabilir.\n\n" + ex.Message,
                         "Taşıma Hatası");
                 }
             }
@@ -613,6 +707,7 @@ namespace ModernFences
             else
                 menu.Items.Add(MenuItem2("Portalı Kaldır (normal çit)", RemovePortal));
             menu.Items.Add(MenuItem2("Otomatik Kurallar…", () => RulesDialog.Show(this, _app)));
+            menu.Items.Add(MenuItem2("Öğe Klasörünü Aç", OpenStoreFolder));
 
             // --- Sekmeler ---
             menu.Items.Add(new Separator());
@@ -629,8 +724,8 @@ namespace ModernFences
                 menu.Items.Add(tabsSub);
                 menu.Items.Add(MenuItem2("Sekmeyi Ayır", () =>
                 {
-                    _data.GroupId = "";
-                    _app.SaveConfig();
+                    // Gruptan ayrılınca kalan sekmeler gizli kalmasın
+                    _app.DetachTab(_data);
                     RefreshTabs();
                 }));
             }
@@ -667,7 +762,8 @@ namespace ModernFences
 
             menu.Items.Add(new Separator());
             menu.Items.Add(MenuItem2("Pencereyi Kaldır", () => Kapat_Click(null, null)));
-            menu.Items.Add(MenuItem2("Uygulamadan Çık", () => Application.Current.Shutdown()));
+            // Düzen kaybolmasın: bekleyen kaydı yazdıktan sonra kapat
+            menu.Items.Add(MenuItem2("Uygulamadan Çık", () => _app.ExitApp()));
             menu.PlacementTarget = (UIElement)sender;
             menu.IsOpen = true;
         }

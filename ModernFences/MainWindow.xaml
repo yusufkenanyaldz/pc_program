@@ -61,7 +61,8 @@
 
                 <!-- Sekme şeridi (yalnızca grup varsa görünür) -->
                 <StackPanel x:Name="TabStrip" Grid.Row="0" Orientation="Horizontal"
-                            Background="#33000000" Visibility="Collapsed"/>
+                            Background="#33000000" Visibility="Collapsed"
+                            MinHeight="26"/>
 
                 <!-- Sürüklenebilir başlık. Sağ tık: menü. Düğmeler fareyle görünür. -->
                 <Grid x:Name="HeaderBar" Grid.Row="1" Background="#22FFFFFF"
@@ -91,13 +92,13 @@
         </Border>
 
         <!-- Boyutlandırma tutamakları (kenarlar + köşe) -->
-        <Thumb Style="{StaticResource InvisibleThumb}" Width="6"
+        <Thumb x:Name="ThumbRight" Style="{StaticResource InvisibleThumb}" Width="6"
                HorizontalAlignment="Right" Margin="0,40,0,14"
                Cursor="SizeWE" DragDelta="ResizeRight_DragDelta"/>
-        <Thumb Style="{StaticResource InvisibleThumb}" Height="6"
+        <Thumb x:Name="ThumbBottom" Style="{StaticResource InvisibleThumb}" Height="6"
                VerticalAlignment="Bottom" Margin="14,0,14,0"
                Cursor="SizeNS" DragDelta="ResizeBottom_DragDelta"/>
-        <Thumb Style="{StaticResource InvisibleThumb}" Width="16" Height="16"
+        <Thumb x:Name="ThumbCorner" Style="{StaticResource InvisibleThumb}" Width="16" Height="16"
                HorizontalAlignment="Right" VerticalAlignment="Bottom"
                Cursor="SizeNWSE" DragDelta="ResizeCorner_DragDelta"/>
     </Grid>

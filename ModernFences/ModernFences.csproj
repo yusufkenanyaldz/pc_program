@@ -10,6 +10,21 @@
     <RootNamespace>ModernFences</RootNamespace>
     <AssemblyName>ModernFences</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Product>Modern Fences</Product>
+    <AssemblyTitle>Modern Fences</AssemblyTitle>
+    <Description>Buzlu cam efektli, çok pencereli masaüstü düzenleyici</Description>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <NeutralLanguage>tr-TR</NeutralLanguage>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>embedded</DebugType>
   </PropertyGroup>
 
 </Project>

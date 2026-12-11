@@ -10,58 +10,102 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   (masaüstü widget'ı gibi durur)
 - 🪟 **Çoklu bağımsız pencere** — her biri ayrı başlık/konum/boyut/içerik
 - 🌫️ **Buzlu cam** arka plan (`SetWindowCompositionAttribute`)
-- 🖼️ **Gerçek Windows ikonları** — exe/excel/resim/klasör (`SHGetFileInfo`)
+- 🖼️ **Gerçek Windows ikonları** — exe/excel/resim/klasör (`SHGetFileInfo`),
+  önbellekli
 - ↔️ **Taşıma** (başlıktan) + **kenardan boyutlandırma**
 - ⬍ **Aç/Kapat** (collapse)
-- 🎚️ **Ayarlar** (⋯ menüsü): renk (R/G/B), şeffaflık, genişlik/yükseklik,
-  **simge boyutu, köşe yuvarlaklığı, sıralama, kilit** — canlı önizleme
+- 🎚️ **Ayarlar** (başlığa sağ tık → Ayarlar): renk (R/G/B), şeffaflık,
+  genişlik/yükseklik, **simge boyutu, köşe yuvarlaklığı, sıralama, kilit** —
+  canlı önizleme
 - 🖱️ **Fare ile Aç/Kapat** — pencere kapalı durur, fare üzerine gelince açılır
 - 📁 **Folder Portal** — bir çiti gerçek bir klasöre bağla; içeriği canlı
   gösterilir (FileSystemWatcher), dosya taşınmaz
-- 🤖 **Otomatik kurallar** — masaüstüne düşen dosyayı uzantısına göre doğru
-  çite otomatik taşır (⋯ → Otomatik Kurallar…)
+- 🤖 **Otomatik kurallar** — masaüstüne düşen dosyayı uzantısına/adına göre
+  doğru çite taşır (sağ tık → Otomatik Kurallar…)
 - ⌨️ **Kısayollar** — `Ctrl+Alt+H` tümünü gizle/göster · `Ctrl+Alt+F` öne
   getir (peek)
-- 🔔 **Tepsi simgesi** — tümünü göster/gizle, yeni pencere, sayfa, snapshot, çıkış
-- ✨ **Yüksek kalite (jumbo) ikonlar** — büyük boyutlarda bile net
+- 🔔 **Tepsi simgesi** — tümünü göster/gizle, yeni pencere, sayfa, snapshot,
+  yetim öğeleri kurtar, çıkış
 - 📂 **Gerçek "Klasör Seç" penceresi** (portal için)
 - ↕️ **Öğeleri sürükleyerek yeniden dizme** (Ayarlar → "Elle sırala")
 - 🗂️ **Sekmeler** — bir kutuda birden çok çit (sağ tık → Yeni Sekme)
 - 📸 **Anlık görüntü (snapshot)** — düzeni kaydet/geri yükle (tepsi menüsü)
 - 🖱️ **Masaüstüne çift tıkla hepsini gizle** (tepsi menüsünden aç)
-- 🎨 **Icon Tint / Chameleon** — simgeleri tek renk yap / soluklaştır (Ayarlar)
-- 📄 **Masaüstü sayfaları** — çitleri sayfalara ayır (tepsi/sağ tık)
-- 🔤 **Ad-kalıbı kuralları** — `ekran*` gibi (Otomatik Kurallar)
+- 🎨 **Icon Tint / Chameleon** — simgeleri tek renk yap / soluklaştır
+- 📄 **Masaüstü sayfaları** — çitleri sayfalara ayır
+- 🔤 **Ad-kalıbı kuralları** — `ekran*` gibi
 - ✏️ **Yeniden adlandırma** — pencere başlığı + öğeler
-- 🖱️ **Öğe menüsü:** Aç · Konumunu Aç · Yeniden Adlandır · Masaüstüne Çıkar · Diskten Sil
-- ⚙️ **Başlık ⋯ menüsü:** yeni pencere · Windows ile başlat · pencereyi kaldır · çıkış
-- 💾 **Otomatik kayıt** — konum/boyut/başlık `config.txt`'ye
+- 🖱️ **Öğe menüsü:** Aç · Konumunu Aç · Yeniden Adlandır · Masaüstüne Çıkar ·
+  Diskten Sil
+- 💾 **Otomatik kayıt** — konum/boyut/başlık `config.txt`'ye (atomik + yedekli)
+- 🔒 **Tek örnek** — ikinci kopya açılmaz, ayarlar birbirini ezmez
 
-## Bağımlılık yok
+## Menüler nerede?
 
-Kod **hem .NET Framework hem .NET 8** WPF projelerinde çalışacak şekilde
-yazıldı. Ekstra NuGet paketi, ekstra referans veya `app.manifest` GEREKMEZ —
-yalnızca standart WPF (`PresentationCore`, `PresentationFramework`,
-`WindowsBase`) ve `mscorlib` kullanılır. Tepsi (tray) simgesi yerine, çıkış
-başlık `⋯` menüsünden yapılır.
+- **Başlığa sağ tık** → tüm pencere menüsü (ayarlar, portal, kurallar,
+  sekmeler, sayfa, çıkış…)
+- **Başlığın üzerine gelince** sağ üstte 3 düğme görünür: ➕ yeni pencere,
+  — aç/kapat, ✕ pencereyi kaldır
+- **Saatin yanındaki tepsi simgesi** → uygulama geneli komutlar
 
-## Kurulum (.NET Framework projesinde)
+## Gereksinimler
 
-1. Şu **4 dosyanın içeriğini** repodakiyle değiştir: `App.xaml`,
-   `App.xaml.cs`, `MainWindow.xaml`, `MainWindow.xaml.cs`.
-2. Tepsi simgesi için **iki referans ekle** (Solution Explorer → References →
-   Add Reference → Assemblies → Framework): **`System.Windows.Forms`** ve
-   **`System.Drawing`** (ikisini işaretle).
-3. **Derle → F5.**
+- **Windows** (Win10/11). Uygulama Windows'a özgü API'ler kullanır.
+- **.NET 8** SDK (`net8.0-windows`), WPF **ve** WinForms:
+  tepsi simgesi için `System.Windows.Forms` + `System.Drawing` gerekir
+  (`UseWindowsForms=true` ile gelir, ayrıca NuGet paketi gerekmez).
+- `app.manifest` **gereklidir**: uygulamayı `asInvoker` olarak çalıştırır
+  (yönetici olarak açılırsa Explorer'dan sürükle-bırak UIPI yüzünden engellenir)
+  ve PerMonitorV2 DPI farkındalığını açar.
+
+## Derleme ve çalıştırma
+
+```bash
+cd ModernFences
+dotnet run
+```
+
+Veya kök dizindeki `ModernFences.sln` dosyasını Visual Studio ile aç, F5.
+
+> Linux/macOS'ta derlenmez: WPF ve kullanılan tüm P/Invoke'lar Windows'a özeldir.
 
 ## Depolama
 
-- Ayarlar: `%AppData%\ModernFences\config.txt`
-- Öğeler: `%AppData%\ModernFences\Depo\<pencere-id>\`
+| Yol | İçerik |
+| --- | --- |
+| `%AppData%\ModernFences\config.txt` | Pencere düzeni, kurallar, ayarlar |
+| `%AppData%\ModernFences\config.bak` | Bir önceki sürümün yedeği |
+| `%AppData%\ModernFences\config.bozuk-*.txt` | Okunamayan ayar dosyasının kopyası |
+| `%AppData%\ModernFences\Depo\<pencere-id>\` | Çite sürüklenen öğeler |
+| `%AppData%\ModernFences\Snapshots\` | Kaydedilmiş düzen anlık görüntüleri |
+| `%AppData%\ModernFences\hata.log` | Beklenmeyen hataların kaydı |
 
-Bir pencere kaldırılırsa içindeki öğeler **masaüstüne geri taşınır**.
-"Uygulamadan Çık" ise pencereleri kapatır ama öğeleri yerinde bırakır
-(bir sonraki açılışta geri gelir).
+Ayar dosyası **atomik** yazılır (önce `.tmp`, sonra yer değiştirme) ve bir
+önceki sürüm `config.bak` olarak saklanır. Dosya okunamazsa uygulama onu
+**üzerine yazmaz**, bozuk kopyayı `config.bozuk-*.txt` olarak ayırır ve
+yedekten yüklemeyi dener.
+
+## Öğeler kaybolmaz
+
+- Bir pencere kaldırılırsa içindeki öğeler **masaüstüne geri taşınır**.
+  Bir öğe taşınamazsa (dosya açıksa) depo klasörü **silinmez** ve yolu
+  ekranda gösterilir.
+- Tepsi menüsündeki **"Yetim Öğeleri Kurtar"**, artık hiçbir pencereye bağlı
+  olmayan depo klasörlerindeki her şeyi masaüstüne geri çıkarır.
+- Farklı diskler arasında taşımada `Move` başarısız olursa otomatik olarak
+  **kopyala + sil**'e düşer.
+- "Uygulamadan Çık" öğeleri yerinde bırakır; bir sonraki açılışta geri gelir.
+
+## Bilinen sınırlar
+
+- Anlık görüntü (snapshot) yalnızca **düzeni** saklar, çitlerin içindeki
+  dosyaları değil. Eski bir snapshot geri yüklenirken o sırada var olmayan
+  bir çitin deposu boş görünür.
+- Masaüstü kuralları yalnızca uygulama **açıkken** düşen dosyaları yakalar;
+  kapalıyken birikenler için Otomatik Kurallar penceresindeki
+  "Masaüstündeki mevcut dosyaları şimdi düzenle" düğmesi kullanılır.
+- "Masaüstüne çift tıkla gizle" düşük seviyeli bir fare kancası (hook)
+  kurar; bazı antivirüsler bunu uyarı olarak gösterebilir. Varsayılan kapalı.
 
 ## Notlar
 
@@ -69,9 +113,5 @@ Bir pencere kaldırılırsa içindeki öğeler **masaüstüne geri taşınır**.
 - Buzlu cam varsayılan `BLURBEHIND`. Daha modern acrylic için `App.xaml.cs`
   içindeki `AccentState`'i `ACCENT_ENABLE_ACRYLICBLURBEHIND` yapın (bazı
   sürümlerde siyah kutu yapabilir).
-- Farklı diske taşımada `Directory.Move` hata verebilir; aynı disk içinde
-  sorunsuz.
-
-> Repodaki `ModernFences.csproj`/`app.manifest`, projeyi `dotnet` ile .NET 8
-> olarak derlemek isteyenler içindir; .NET Framework kullanıcısı bunlara
-> dokunmaz.
+- Uygulama tepsi simgesiyle çalışır; tüm pencereler kaldırılsa bile açık
+  kalır, çıkış tepsiden veya başlık menüsünden yapılır.

@@ -12,6 +12,9 @@ cd ModernFences
 dotnet run
 ```
 
+Visual Studio kullanıyorsanız kökteki `ModernFences.sln` dosyasını açıp F5.
+Proje yalnızca **Windows**'ta derlenir (WPF + Windows API'leri).
+
 ## Not
 
 Deponun eski Python (`python_fences.py`) ve WinForms (`CSharpFences/`)
