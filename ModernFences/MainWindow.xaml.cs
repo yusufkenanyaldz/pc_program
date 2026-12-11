@@ -33,6 +33,9 @@ namespace ModernFences
 
         // Yükseklik animasyonu sürerken ara değerler ayara yazılmasın
         private bool _animating;
+        private HwndSource _hwndSource;
+        private bool _glass;
+        private int _glassCorner;
         // İlk yerleşimde animasyon yok (pencere açılırken sıçramasın)
         private bool _firstLayout = true;
         // Dosya sürükleme pencerenin üzerindeyken auto-hide devreye girmesin
@@ -165,9 +168,19 @@ namespace ModernFences
         // Renk/şeffaflık/boyut/köşe + içerik durumunu uygula
         public void ApplyAppearance()
         {
+            ApplyGlass();   // köşe tercihi değişmiş olabilir
+
+            // Cam varsa bu yalnızca renk tonudur; yoksa pencerenin tek zemini.
+            byte alpha = _glass ? (byte)_data.A : (byte)255;
             RootBorder.Background = new SolidColorBrush(
-                Color.FromArgb((byte)_data.A, (byte)_data.R, (byte)_data.G, (byte)_data.B));
-            RootBorder.CornerRadius = new CornerRadius(_data.Corner);
+                Color.FromArgb(alpha, (byte)_data.R, (byte)_data.G, (byte)_data.B));
+
+            // Kenarlık, pencereyi DWM'in kırptığı yarıçapla aynı olmalı.
+            // Kullanıcının px değeri doğrudan kullanılırsa dışta köşeli,
+            // içte yuvarlak ikinci bir çerçeve görünüyordu.
+            // Windows 10'da DWM pencereyi yuvarlamaz; burada yuvarlak bir kenarlık
+            // çizmek aynı çift köşe hatasını doğurur, o yüzden köşeli bırakılır.
+            RootBorder.CornerRadius = new CornerRadius(_glassCorner);
             Width = _data.Width;
 
             RefreshTabs();
@@ -306,8 +319,26 @@ namespace ModernFences
             base.OnSourceInitialized(e);
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             Native.MakeDesktopWidget(hwnd);       // masaüstüne yapıştır (hep altta)
-            Native.EnableBlur(hwnd);
-            HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+            _hwndSource = HwndSource.FromHwnd(hwnd);
+            if (_hwndSource != null) _hwndSource.AddHook(WndProc);
+            ApplyGlass();
+        }
+
+        // Camı (ve köşe yuvarlaklığını) uygula. Köşe ayarı değişince yeniden çağrılır.
+        private void ApplyGlass()
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            bool glass;
+            _glassCorner = Native.ApplyGlass(hwnd, _data.Corner, out glass);
+            _glass = glass;
+
+            // Cam ancak WPF arkasını boyamazsa görünür. Uygulanamadıysa
+            // saydam bırakmak pencereyi simsiyah gösterirdi: opak kal.
+            if (_hwndSource != null && _hwndSource.CompositionTarget != null)
+                _hwndSource.CompositionTarget.BackgroundColor =
+                    glass ? Colors.Transparent : Colors.Black;
         }
 
         // Pencere z-sırasını değiştirmeye çalıştığında onu en ALTA zorla

@@ -495,23 +495,42 @@ namespace ModernFences
         {
             try
             {
-                if (isDir) Directory.Move(src, dst);
-                else File.Move(src, dst);
-                return;
-            }
-            catch (IOException) { }                     // farklı disk / sürücü
-            catch (UnauthorizedAccessException) { }     // Move izni yok, kopyalama olabilir
+                try
+                {
+                    if (isDir) Directory.Move(src, dst);
+                    else File.Move(src, dst);
+                    return;
+                }
+                catch (IOException) { }                     // farklı disk / sürücü
+                catch (UnauthorizedAccessException) { }     // Move izni yok, kopyalama olabilir
 
-            if (isDir)
-            {
-                CopyDirectory(src, dst);
-                Directory.Delete(src, true);
+                if (isDir)
+                {
+                    CopyDirectory(src, dst);
+                    Directory.Delete(src, true);
+                }
+                else
+                {
+                    File.Copy(src, dst, false);
+                    File.Delete(src);
+                }
             }
-            else
+            finally
             {
-                File.Copy(src, dst, false);
-                File.Delete(src);
+                // Explorer taşınan öğeyi kendiliğinden fark etmiyor; masaüstü
+                // simgesi bir süre asılı kalıyordu. Kabuğa açıkça haber ver.
+                NotifyShell(src, dst);
             }
+        }
+
+        private static void NotifyShell(string src, string dst)
+        {
+            try
+            {
+                Native.RefreshFolder(Path.GetDirectoryName(src));
+                Native.RefreshFolder(Path.GetDirectoryName(dst));
+            }
+            catch { }
         }
 
         private static void CopyDirectory(string src, string dst)
@@ -1287,7 +1306,40 @@ namespace ModernFences
 
         private const int WCA_ACCENT_POLICY = 19;
         private const int ACCENT_ENABLE_BLURBEHIND = 3;
-        private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4; // istenirse
+
+        // --- DWM: Windows 11 akrilik arka plan + gerçek yuvarlak köşe ---
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MARGINS
+        {
+            public int Left, Right, Top, Bottom;
+        }
+
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
+        private const int DWMWA_MICA_EFFECT = 1029;   // Win11 21H2'de belgesiz
+
+        private const int DWMSBT_TRANSIENTWINDOW = 3; // akrilik
+        private const int DWMWCP_DONOTROUND = 1;
+        private const int DWMWCP_ROUND = 2;
+        private const int DWMWCP_ROUNDSMALL = 3;
+
+        private static readonly int OsBuild = Environment.OSVersion.Version.Build;
+        private static bool IsWin11 { get { return OsBuild >= 22000; } }
+
+        private static bool IsWin11_22H2 { get { return OsBuild >= 22621; } }
+
+        private static bool TrySetDwm(IntPtr hwnd, int attr, int value)
+        {
+            try { return DwmSetWindowAttribute(hwnd, attr, ref value, sizeof(int)) == 0; }
+            catch { return false; }
+        }
 
         // --- Masaüstü widget'ı: pencereyi diğer programların ALTINDA tut ---
         [DllImport("user32.dll", SetLastError = true)]
@@ -1322,14 +1374,52 @@ namespace ModernFences
             catch { }
         }
 
-        public static void EnableBlur(IntPtr hwnd)
+        /// <summary>
+        /// Gerçek buzlu cam + yuvarlak köşe. Dönen değer, pencerenin DWM
+        /// tarafından yuvarlatıldığı yarıçaptır (px); WPF kenarlığı buna
+        /// uydurulmalı, yoksa dışta köşeli bir dikdörtgen, içte ikinci bir
+        /// yuvarlak köşe görünür. 0 = cam uygulanamadı (opak çizilmeli).
+        /// </summary>
+        public static int ApplyGlass(IntPtr hwnd, int cornerPx, out bool glass)
+        {
+            glass = false;
+            TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+
+            // Arka plan: Win11 22H2+ akrilik, 21H2 mica, öncesi klasik blur.
+            if (IsWin11_22H2) glass = TrySetDwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW);
+            else if (IsWin11) glass = TrySetDwm(hwnd, DWMWA_MICA_EFFECT, 1);
+            if (!glass) glass = EnableLegacyBlur(hwnd);
+
+            if (glass)
+            {
+                // İstemci alanının tamamı cam olsun.
+                try
+                {
+                    var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                    DwmExtendFrameIntoClientArea(hwnd, ref m);
+                }
+                catch { }
+            }
+
+            // Köşeler: DWM yalnızca üç durum sunar, ama kırpması kenar
+            // yumuşatmalı. Kullanıcının px değeri bu üçüne eşlenir.
+            if (!IsWin11) return 0;
+            int pref = cornerPx <= 0 ? DWMWCP_DONOTROUND
+                     : (cornerPx <= 6 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
+            if (!TrySetDwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, pref)) return 0;
+            return pref == DWMWCP_ROUND ? 8 : (pref == DWMWCP_ROUNDSMALL ? 4 : 0);
+        }
+
+        // Windows 10 yedeği. GradientColor saydam bırakılır: rengi/şeffaflığı
+        // kullanıcının ayarı (WPF kenarlığı) belirlesin, bu katman yalnız bulanıklaştırsın.
+        private static bool EnableLegacyBlur(IntPtr hwnd)
         {
             try
             {
                 var accent = new AccentPolicy
                 {
                     AccentState = ACCENT_ENABLE_BLURBEHIND,
-                    GradientColor = unchecked((int)0x99000000)
+                    GradientColor = 0
                 };
                 int size = Marshal.SizeOf(accent);
                 IntPtr ptr = Marshal.AllocHGlobal(size);
@@ -1340,10 +1430,32 @@ namespace ModernFences
                     SizeOfData = size,
                     Data = ptr
                 };
-                SetWindowCompositionAttribute(hwnd, ref data);
+                int rc = SetWindowCompositionAttribute(hwnd, ref data);
                 Marshal.FreeHGlobal(ptr);
+                return rc == 0;
+            }
+            catch { return false; }
+        }
+
+        // --- Kabuğu uyar: taşınan öğe masaüstünden hemen kalksın ---
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+        private const int SHCNE_UPDATEDIR = 0x00001000;
+        private const uint SHCNF_PATHW = 0x0005;
+        private const uint SHCNF_FLUSH = 0x1000;
+
+        public static void RefreshFolder(string folder)
+        {
+            if (string.IsNullOrEmpty(folder)) return;
+            IntPtr p = IntPtr.Zero;
+            try
+            {
+                p = Marshal.StringToHGlobalUni(folder);
+                SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, p, IntPtr.Zero);
             }
             catch { }
+            finally { if (p != IntPtr.Zero) Marshal.FreeHGlobal(p); }
         }
 
         // --- Gerçek sistem ikonu (dosya + klasör) ---
@@ -1616,7 +1728,7 @@ namespace ModernFences
             var ico = MakeSlider(16, 64, d.IconSize);
             var cor = MakeSlider(0, 24, d.Corner);
             panel.Children.Add(Row("Simge boyutu", ico));
-            panel.Children.Add(Row("Köşe yuvarlaklığı", cor));
+            panel.Children.Add(Row("Köşe yuvarlaklığı (0 köşeli · 1-6 az · 7+ çok)", cor));
 
             var sortCombo = new ComboBox { Margin = new Thickness(0, 4, 0, 0) };
             sortCombo.Items.Add("Ada göre sırala");
