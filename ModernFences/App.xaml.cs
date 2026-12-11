@@ -248,6 +248,9 @@ namespace ModernFences
         /// <summary>Bulanıklaştırılmış duvar kâğıdı (dondurulmuş, paylaşılır).</summary>
         public static ImageSource BlurredWallpaper;
 
+        /// <summary>Son duvar kâğıdı kurulumunun sonucu (Tanılama penceresi gösterir).</summary>
+        public static string WallDiagnostics = "(henüz kurulmadı)";
+
         /// <summary>Bulanık kopyanın DIP başına piksel oranı.</summary>
         public static double WallScale = 0.34;
 
@@ -306,27 +309,31 @@ namespace ModernFences
 
                 BitmapImage src = null;
                 string path = Native.GetWallpaperPath();
+                WallDiagnostics = "yol=" + (path ?? "(yok)");
                 if (!string.IsNullOrEmpty(path) && File.Exists(path))
                 {
                     // UriSource KULLANILMAZ: Windows duvar kâğıdını hep aynı
                     // TranscodedWallpaper yoluna yazdığı için WPF'in URI
-                    // önbelleği eski görüntüyü geri verirdi. Akıştan okumak
-                    // önbelleği tamamen atlar; FileShare.ReadWrite de Windows'un
-                    // dosyayı yeniden yazmasını engellemez.
-                    using (var fs = new FileStream(path, FileMode.Open,
-                               FileAccess.Read, FileShare.ReadWrite))
-                    {
-                        src = new BitmapImage();
-                        src.BeginInit();
-                        src.StreamSource = fs;
-                        src.CacheOption = BitmapCacheOption.OnLoad;
-                        src.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-                        // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
-                        src.DecodePixelWidth = pw;
-                        src.EndInit();
-                    }
+                    // önbelleği eski görüntüyü geri verirdi.
+                    // Dosya da AÇIK BIRAKILMAZ: IgnoreImageCache ile WPF
+                    // StreamSource'a referans tutuyor ve akış kapanınca
+                    // çözme/Freeze patlıyordu (v1.4.1'de cam bu yüzden gitti).
+                    // Bayt dizisi belleğe alınır, MemoryStream açık kalır.
+                    byte[] bytes = File.ReadAllBytes(path);
+                    var ms = new MemoryStream(bytes, false);
+                    src = new BitmapImage();
+                    src.BeginInit();
+                    src.StreamSource = ms;
+                    src.CacheOption = BitmapCacheOption.OnLoad;
+                    src.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+                    // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
+                    src.DecodePixelWidth = pw;
+                    src.EndInit();
                     src.Freeze();
+                    WallDiagnostics += ", dosya=" + bytes.Length + "B"
+                                     + ", görüntü=" + src.PixelWidth + "x" + src.PixelHeight;
                 }
+                else WallDiagnostics += " (dosya yok, düz renk kullanılıyor)";
 
                 var visual = new DrawingVisual();
                 using (var dc = visual.RenderOpen())
@@ -357,11 +364,17 @@ namespace ModernFences
                 rtb.Render(visual);
                 rtb.Freeze();
                 BlurredWallpaper = rtb;
+                WallDiagnostics += ", cam=" + pw + "x" + ph + " TAMAM";
+                LogLine("DUVAR KÂĞIDI: " + WallDiagnostics);
 
                 var h = WallpaperRefreshed;
                 if (h != null) h();
             }
-            catch (Exception ex) { LogError(ex); }
+            catch (Exception ex)
+            {
+                WallDiagnostics += " — HATA: " + ex.GetType().Name + ": " + ex.Message;
+                LogError(ex);
+            }
         }
 
         public static void LogError(Exception ex)

@@ -164,6 +164,28 @@ namespace ModernFences
             ApplyWallpaper();
         }
 
+        // Ekranı göremediğimizde camın neden gelmediğini tek bakışta
+        // söyleyebilmek için: tek ekran görüntüsü yeter, log aramaya gerek kalmaz.
+        private void ShowDiagnostics()
+        {
+            string text =
+                "Sürüm: " + (System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetName().Version ?? new Version()) + "\n" +
+                "Windows: " + Environment.OSVersion.Version + "\n\n" +
+                "CAM / KÖŞE\n" + Native.GlassDiagnostics + "\n\n" +
+                "DUVAR KÂĞIDI\n" + App.WallDiagnostics + "\n\n" +
+                "Bulanık zemin hazır mı: " + (App.BlurredWallpaper != null ? "evet" : "HAYIR") + "\n" +
+                "Bu pencere: " + (int)Left + "," + (int)Top + "  " +
+                    (int)ActualWidth + "x" + (int)ActualHeight + "\n" +
+                "Cam tonu (alfa): " + _data.A + "   köşe ayarı: " + _data.Corner +
+                    "   çizilen köşe: " + _glassCorner + "\n" +
+                "Masaüstü penceresi bulundu: " +
+                    (Native.GetTopDesktopWindow() != IntPtr.Zero ? "evet" : "hayır");
+
+            MessageBox.Show(this, text, "Modern Fences — Tanılama",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
         /// <summary>Pencereyi masaüstünün hemen üstüne geri koyar (App çağırır).</summary>
         public void NudgeZOrder()
         {
@@ -1020,6 +1042,7 @@ namespace ModernFences
             menu.Items.Add(startItem);
 
             menu.Items.Add(new Separator());
+            menu.Items.Add(MenuItem2("Tanılama…", ShowDiagnostics));
             menu.Items.Add(MenuItem2("Pencereyi Kaldır", () => Kapat_Click(null, null)));
             // Düzen kaybolmasın: bekleyen kaydı yazdıktan sonra kapat
             menu.Items.Add(MenuItem2("Uygulamadan Çık", () => _app.ExitApp()));
