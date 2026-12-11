@@ -31,8 +31,14 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   "Buraya bırak" etiketi; yeniden dizerken hedef kart işaretlenir
 - 📭 **Boş ve hata durumları** — "buraya sürükleyin" yönlendirmesi ve
   okunamayan klasör için ayrı hata katmanı
-- ⌨️ **Kısayollar** — `Ctrl+Alt+H` tümünü gizle/göster · `Ctrl+Alt+F` öne
-  getir (peek)
+- 🔍 **Hızlı arama** — `Ctrl+Alt+Space` ile tüm çitlerdeki öğeleri ada göre
+  ara; ↑ ↓ ile dolaş, Enter ile aç, Esc ile kapat (tepsi menüsünde de var)
+- ☰ **Liste görünümü** — kart ızgarası yerine kompakt satırlar
+  (Ayarlar → Boyut & Sıra → Liste görünümü)
+- 🔢 **Başlık rozetleri** — öğe sayısı (daraltılmışken vurgu rengine döner) ve
+  portal çitleri için bağlantı simgesi
+- ⌨️ **Kısayollar** — `Ctrl+Alt+Space` hızlı arama · `Ctrl+Alt+H` tümünü
+  gizle/göster · `Ctrl+Alt+F` öne getir (peek)
 - 🔔 **Tepsi simgesi** — tümünü göster/gizle, yeni pencere, sayfa, snapshot,
   yetim öğeleri kurtar, çıkış
 - 📂 **Gerçek "Klasör Seç" penceresi** (portal için)
@@ -48,13 +54,17 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   Diskten Sil
 - 💾 **Otomatik kayıt** — konum/boyut/başlık `config.txt`'ye (atomik + yedekli)
 - 🔒 **Tek örnek** — ikinci kopya açılmaz, ayarlar birbirini ezmez
+- 🩺 **Tanılama** — `⋯` menüsündeki "Tanılama…" cam, köşe ve bulanık zeminin
+  durumunu tek ekranda gösterir; beklenmeyen hatalar
+  `%AppData%\ModernFences\hata.log`'a yazılır
 
 ## Menüler nerede?
 
 - **Başlığa sağ tık** → tüm pencere menüsü (ayarlar, portal, kurallar,
   sekmeler, sayfa, çıkış…)
-- **Başlığın üzerine gelince** sağ üstte 3 düğme görünür: ➕ yeni pencere,
-  — aç/kapat, ✕ pencereyi kaldır
+- **Başlıktaki düğmeler** (hep görünür, fare çekilince soluklaşır):
+  🔍 ara · ⚙ ayarlar · ➕ yeni pencere · ⌄ daralt/genişlet · ⋯ menü
+  (pencereyi kaldırma `⋯` menüsünde)
 - **Saatin yanındaki tepsi simgesi** → uygulama geneli komutlar
 
 ## Kurulum (hazır paket)

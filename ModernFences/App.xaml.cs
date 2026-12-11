@@ -60,6 +60,7 @@ namespace ModernFences
         // Icon Tint / Chameleon
         public bool IconTint = false;  // simgeleri tek renk (beyaz) yap
         public int IconFade = 100;     // simge opaklığı 0..100 (Chameleon)
+        public bool ListView = false;  // kompakt liste görünümü
     }
 
     public class RuleData
@@ -248,10 +249,8 @@ namespace ModernFences
         /// <summary>Bulanıklaştırılmış duvar kâğıdı (dondurulmuş, paylaşılır).</summary>
         public static ImageSource BlurredWallpaper;
 
-        /// <summary>Son duvar kâğıdı kurulumunun sonucu (Tanılama penceresi gösterir).</summary>
-        public static string WallDiagnostics = "(henüz kurulmadı)";
-
         /// <summary>Bulanık kopyanın DIP başına piksel oranı.</summary>
+        public static string WallDiagnostics = "(henüz kurulmadı)";
         public static double WallScale = 0.34;
 
         /// <summary>Sanal ekranın sol-üst köşesi (DIP).</summary>
@@ -397,6 +396,8 @@ namespace ModernFences
             try
             {
                 var menu = new Forms.ContextMenuStrip();
+                menu.Items.Add("Çitlerde Ara (Ctrl+Alt+Space)").Click += (s, e) => ShowQuickSearch();
+                menu.Items.Add(new Forms.ToolStripSeparator());
                 menu.Items.Add("Tümünü Göster").Click += (s, e) => ShowAllFences();
                 menu.Items.Add("Tümünü Gizle").Click += (s, e) => HideAllFences();
                 menu.Items.Add("Yeni Pencere").Click += (s, e) => NewFence();
@@ -880,6 +881,10 @@ namespace ModernFences
                                 fd.IconTint = p[20] == "1";
                                 fd.IconFade = ParseInt(p[21], 100);
                             }
+                            if (p.Length >= 23)
+                            {
+                                fd.ListView = p[22] == "1";
+                            }
                             cfg.Fences.Add(fd);
                         }
                         else bad++;
@@ -945,7 +950,8 @@ namespace ModernFences
                         f.Page.ToString(),
                         Uri.EscapeDataString(f.GroupId ?? ""),
                         f.IconTint ? "1" : "0",
-                        f.IconFade.ToString()));
+                        f.IconFade.ToString(),
+                        f.ListView ? "1" : "0"));
                 }
                 foreach (var r in Config.Rules)
                 {
@@ -1009,7 +1015,7 @@ namespace ModernFences
 
         private const uint MOD_ALT = 1, MOD_CONTROL = 2;
         private const int WM_HOTKEY = 0x0312;
-        private const int HK_HIDE = 1, HK_PEEK = 2;
+        private const int HK_HIDE = 1, HK_PEEK = 2, HK_SEARCH = 3;
         private HwndSource _hotkeySource;
 
         private void SetupHotkeys()
@@ -1025,9 +1031,10 @@ namespace ModernFences
                 };
                 _hotkeySource = new HwndSource(parms);
                 _hotkeySource.AddHook(HotkeyHook);
-                // Ctrl+Alt+H = tümünü gizle/göster,  Ctrl+Alt+F = öne getir (peek)
+                // Ctrl+Alt+H = tümünü gizle/göster,  Ctrl+Alt+F = öne getir (peek),  Ctrl+Alt+Space = hızlı arama
                 RegisterHotKey(_hotkeySource.Handle, HK_HIDE, MOD_CONTROL | MOD_ALT, 0x48);
                 RegisterHotKey(_hotkeySource.Handle, HK_PEEK, MOD_CONTROL | MOD_ALT, 0x46);
+                RegisterHotKey(_hotkeySource.Handle, HK_SEARCH, MOD_CONTROL | MOD_ALT, 0x20);
             }
             catch { }
         }
@@ -1039,8 +1046,14 @@ namespace ModernFences
                 int id = wParam.ToInt32();
                 if (id == HK_HIDE) { ToggleHideAll(); handled = true; }
                 else if (id == HK_PEEK) { PeekAll(); handled = true; }
+                else if (id == HK_SEARCH) { ShowQuickSearch(); handled = true; }
             }
             return IntPtr.Zero;
+        }
+
+        public void ShowQuickSearch()
+        {
+            QuickSearchDialog.Show(this);
         }
 
         public void ToggleHideAll()
@@ -1453,6 +1466,7 @@ namespace ModernFences
                 {
                     UnregisterHotKey(_hotkeySource.Handle, HK_HIDE);
                     UnregisterHotKey(_hotkeySource.Handle, HK_PEEK);
+                    UnregisterHotKey(_hotkeySource.Handle, HK_SEARCH);
                     _hotkeySource.Dispose();
                 }
                 if (_desktopWatcher != null) _desktopWatcher.Dispose();
@@ -2091,6 +2105,18 @@ namespace ModernFences
             Grid.SetRowSpan(tint, 2);
             grid.Children.Insert(0, tint);
 
+            var topGlow = new Border
+            {
+                Height = 2,
+                Margin = new Thickness(24, 0, 24, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                CornerRadius = new CornerRadius(1),
+                IsHitTestVisible = false,
+                Background = Application.Current.TryFindResource("TopEdgeGlowBrush") as Brush
+            };
+            Grid.SetRowSpan(topGlow, 2);
+            grid.Children.Add(topGlow);
+
             root.Child = grid;
             w.Content = root;
 
@@ -2181,13 +2207,23 @@ namespace ModernFences
     // =====================================================================
     internal static class SettingsDialog
     {
+        private static readonly (string Name, byte R, byte G, byte B)[] Presets =
+        {
+            ("Koyu Füme", 18, 22, 30),
+            ("Gece Mavisi", 14, 34, 68),
+            ("Zümrüt Cam", 12, 52, 50),
+            ("Mor Cam", 46, 22, 74),
+            ("Saf Siyah", 0, 0, 0),
+            ("Açık Buz", 215, 228, 245)
+        };
+
         public static void Show(Window owner, FenceData d, Action apply)
         {
             var w = new Window
             {
-                Title = "Pencere Ayarları",
-                Width = 350,
-                Height = 460,
+                Title = "Modern Fences — Ayarlar",
+                Width = 640,
+                Height = 520,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
                 ResizeMode = ResizeMode.NoResize,
                 WindowStyle = WindowStyle.ToolWindow,
@@ -2195,75 +2231,327 @@ namespace ModernFences
                 Owner = owner
             };
 
-            var panel = new StackPanel { Margin = new Thickness(16) };
+            // Ana 2 sütunlu düzen: Sol kategori menüsü + Sağ içerik alanı
+            var rootGrid = new Grid { Margin = new Thickness(12, 4, 12, 12) };
+            rootGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(154) });
+            rootGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            panel.Children.Add(Section("Renk"));
+            // --- SOL KENAR ÇUBUĞU ---
+            var sideBorder = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x30, 0x06, 0x08, 0x0E)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8),
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            var sideStack = new StackPanel();
+            sideStack.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(d.Title) ? "Çit Ayarları" : d.Title,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(0x9E, 0xFF, 0xFF, 0xFF)),
+                Margin = new Thickness(8, 4, 8, 10),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var navAppearance = MakeNav("Görünüm", "M 2,10 L 8,4 L 12,8 L 6,14 L 2,14 Z", true);
+            var navLayout = MakeNav("Boyut & Sıra", "M 2,2 L 6,2 L 6,6 L 2,6 Z M 9,2 L 13,2 L 13,6 L 9,6 Z M 2,9 L 6,9 L 6,13 L 2,13 Z M 9,9 L 13,9 L 13,13 L 9,13 Z", false);
+            var navBehavior = MakeNav("Davranış", "M 2,4 L 13,4 M 2,10 L 13,10 M 5,2 L 5,6 M 10,8 L 10,12", false);
+            sideStack.Children.Add(navAppearance);
+            sideStack.Children.Add(navLayout);
+            sideStack.Children.Add(navBehavior);
+            sideBorder.Child = sideStack;
+            Grid.SetColumn(sideBorder, 0);
+            Grid.SetRowSpan(sideBorder, 2);
+            rootGrid.Children.Add(sideBorder);
+
+            // --- SAĞ İÇERİK PANELLERİ ---
+            var pageAppearance = new StackPanel();
+            var pageLayout = new StackPanel { Visibility = Visibility.Collapsed };
+            var pageBehavior = new StackPanel { Visibility = Visibility.Collapsed };
+
+            // === SEKME 1: GÖRÜNÜM ===
+            // Canlı Önizleme Kartı
+            var previewCard = MakeCard("Canlı Önizleme");
+            var previewStage = new Border
+            {
+                Height = 112,
+                CornerRadius = new CornerRadius(8),
+                ClipToBounds = true,
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1)
+            };
+            if (App.BlurredWallpaper != null)
+                previewStage.Background = new ImageBrush(App.BlurredWallpaper) { Stretch = Stretch.UniformToFill };
+            else
+                previewStage.Background = new LinearGradientBrush(
+                    Color.FromRgb(0x0F, 0x17, 0x2A), Color.FromRgb(0x1E, 0x29, 0x3B), 45);
+
+            var miniFence = new Border
+            {
+                Width = 270,
+                Height = 86,
+                CornerRadius = new CornerRadius(Math.Min(16, d.Corner)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                ClipToBounds = true,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var miniGrid = new Grid();
+            miniGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(26) });
+            miniGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var miniTint = new Border { IsHitTestVisible = false };
+            Grid.SetRowSpan(miniTint, 2);
+            miniGrid.Children.Add(miniTint);
+
+            var miniGlow = new Border
+            {
+                Height = 2,
+                Margin = new Thickness(18, 0, 18, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = Application.Current.TryFindResource("TopEdgeGlowBrush") as Brush
+            };
+            Grid.SetRowSpan(miniGlow, 2);
+            miniGrid.Children.Add(miniGlow);
+
+            var miniTitle = new TextBlock
+            {
+                Text = string.IsNullOrEmpty(d.Title) ? "Masaüstü Çiti" : d.Title,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 10, 0)
+            };
+            Grid.SetRow(miniTitle, 0);
+            miniGrid.Children.Add(miniTitle);
+
+            var miniIcons = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var miniIconVisuals = new List<Border>();
+            Color[] sampleColors =
+            {
+                Color.FromRgb(0x38, 0xBD, 0xF8),
+                Color.FromRgb(0xFB, 0xBF, 0x24),
+                Color.FromRgb(0x34, 0xD3, 0x99),
+                Color.FromRgb(0xA7, 0x8B, 0xFA)
+            };
+            string[] sampleNames = { "Projeler", "Belgeler", "Medya", "Notlar" };
+            for (int i = 0; i < 4; i++)
+            {
+                var col = new StackPanel { Width = 58, HorizontalAlignment = HorizontalAlignment.Center };
+                var ic = new Border
+                {
+                    Width = 22,
+                    Height = 22,
+                    CornerRadius = new CornerRadius(5),
+                    Background = new SolidColorBrush(sampleColors[i]),
+                    Tag = sampleColors[i],
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                miniIconVisuals.Add(ic);
+                col.Children.Add(ic);
+                col.Children.Add(new TextBlock
+                {
+                    Text = sampleNames[i],
+                    FontSize = 9.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+                miniIcons.Children.Add(col);
+            }
+            Grid.SetRow(miniIcons, 1);
+            miniGrid.Children.Add(miniIcons);
+            miniFence.Child = miniGrid;
+            previewStage.Child = miniFence;
+            ((StackPanel)previewCard.Child).Children.Add(previewStage);
+            pageAppearance.Children.Add(previewCard);
+
+            // Renk Paleti & Cam Tonu Kartı
+            var colorCard = MakeCard("Renk Paleti & Cam Tonu");
+            var colorStack = (StackPanel)colorCard.Child;
+
             var rs = MakeSlider(0, 255, d.R);
             var gs = MakeSlider(0, 255, d.G);
             var bs = MakeSlider(0, 255, d.B);
-            panel.Children.Add(Row("Kırmızı", rs));
-            panel.Children.Add(Row("Yeşil", gs));
-            panel.Children.Add(Row("Mavi", bs));
-
-            panel.Children.Add(Section("Şeffaflık"));
             var a = MakeSlider(0, 255, d.A);
-            panel.Children.Add(Row("Cam tonu (0=berrak, 255=opak)", a));
 
-            panel.Children.Add(Section("Boyut"));
+            var presetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 8) };
+            foreach (var p in Presets)
+            {
+                var preset = p;
+                var sw = new Button
+                {
+                    Width = 28,
+                    Height = 28,
+                    MinHeight = 28,
+                    Padding = new Thickness(0),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    ToolTip = preset.Name,
+                    Background = new SolidColorBrush(Color.FromRgb(preset.R, preset.G, preset.B))
+                };
+                sw.Click += (s, e) =>
+                {
+                    rs.Value = preset.R;
+                    gs.Value = preset.G;
+                    bs.Value = preset.B;
+                };
+                presetRow.Children.Add(sw);
+            }
+            colorStack.Children.Add(presetRow);
+
+            TextBlock aVal, rVal, gVal, bVal;
+            colorStack.Children.Add(Row("Cam tonu (sol: berrak)", a, out aVal));
+            colorStack.Children.Add(Row("Kırmızı (R)", rs, out rVal));
+            colorStack.Children.Add(Row("Yeşil (G)", gs, out gVal));
+            colorStack.Children.Add(Row("Mavi (B)", bs, out bVal));
+            pageAppearance.Children.Add(colorCard);
+
+            // Simge Rengi Kartı
+            var tintCard = MakeCard("Simge Görünümü (Tint / Chameleon)");
+            var tintStack = (StackPanel)tintCard.Child;
+            var tintChk = new CheckBox
+            {
+                Content = "Simgeleri tek renk (beyaz siluet) yap",
+                IsChecked = d.IconTint,
+                Margin = new Thickness(0, 2, 0, 8)
+            };
+            var fade = MakeSlider(10, 100, d.IconFade);
+            TextBlock fadeVal;
+            tintStack.Children.Add(tintChk);
+            tintStack.Children.Add(Row("Simge opaklığı", fade, out fadeVal));
+            pageAppearance.Children.Add(tintCard);
+
+            // === SEKME 2: BOYUT & SIRA ===
+            var sizeCard = MakeCard("Boyut & Köşe Yuvarlaklığı");
+            var sizeStack = (StackPanel)sizeCard.Child;
             var ws = MakeSlider(180, 1600, d.Width);
             var hs = MakeSlider(120, 2000, d.Height);
-            panel.Children.Add(Row("Genişlik", ws));
-            panel.Children.Add(Row("Yükseklik", hs));
-
-            panel.Children.Add(Section("Simgeler ve Çerçeve"));
             var ico = MakeSlider(16, 64, d.IconSize);
             var cor = MakeSlider(0, 24, d.Corner);
-            panel.Children.Add(Row("Simge boyutu", ico));
-            panel.Children.Add(Row("Köşe yuvarlaklığı (0 köşeli · 1-6 az · 7+ çok)", cor));
+            // Köşeleri DWM yuvarlıyor ve yalnızca üç kademe sunuyor
+            // (köşeli / az / çok), piksel cinsinden serbest yarıçap yok.
+            cor.ToolTip = "0 = köşeli · 1-6 = az yuvarlak · 7+ = çok yuvarlak"
+                        + "\n(Windows köşeleri üç kademede çiziyor)";
+            TextBlock wVal, hVal, icoVal, corVal;
+            sizeStack.Children.Add(Row("Genişlik", ws, out wVal));
+            sizeStack.Children.Add(Row("Yükseklik", hs, out hVal));
+            sizeStack.Children.Add(Row("Simge boyutu", ico, out icoVal));
+            sizeStack.Children.Add(Row("Köşe yuvarlaklığı", cor, out corVal));
+            pageLayout.Children.Add(sizeCard);
 
-            var sortCombo = new ComboBox { Margin = new Thickness(0, 4, 0, 0) };
+            var viewCard = MakeCard("Düzen & Sıralama");
+            var viewStack = (StackPanel)viewCard.Child;
+            var listChk = new CheckBox
+            {
+                Content = "Kompakt liste görünümü (boyut ve tarih ile)",
+                IsChecked = d.ListView,
+                Margin = new Thickness(0, 2, 0, 10)
+            };
+            viewStack.Children.Add(listChk);
+            viewStack.Children.Add(new TextBlock
+            {
+                Text = "Sıralama yöntemi",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromArgb(0x9E, 0xFF, 0xFF, 0xFF)),
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+            var sortCombo = new ComboBox();
             sortCombo.Items.Add("Ada göre sırala");
             sortCombo.Items.Add("Türe göre sırala");
             sortCombo.Items.Add("Elle sırala (sürükle)");
             sortCombo.SelectedIndex = (d.Sort >= 0 && d.Sort <= 2) ? d.Sort : 0;
-            panel.Children.Add(sortCombo);
+            viewStack.Children.Add(sortCombo);
+            pageLayout.Children.Add(viewCard);
 
+            // === SEKME 3: DAVRANIŞ ===
+            var behCard = MakeCard("Etkileşim & Koruma");
+            var behStack = (StackPanel)behCard.Child;
             var lockChk = new CheckBox
             {
-                Content = "Kilitle (taşıma/boyutlandırma kapalı)",
+                Content = "Çiti kilitle (taşıma ve boyutlandırma kapalı)",
                 IsChecked = d.Locked,
-                Margin = new Thickness(0, 10, 0, 0)
+                Margin = new Thickness(0, 4, 0, 12)
             };
-            panel.Children.Add(lockChk);
-
             var chk = new CheckBox
             {
-                Content = "Fare üzerine gelince aç, çekilince kapat",
+                Content = "Fare üzerine gelince aç, çekilince kapat (Auto-Hide)",
                 IsChecked = d.AutoHide,
-                Margin = new Thickness(0, 8, 0, 0)
+                Margin = new Thickness(0, 0, 0, 4)
             };
-            panel.Children.Add(chk);
+            behStack.Children.Add(lockChk);
+            behStack.Children.Add(chk);
+            pageBehavior.Children.Add(behCard);
 
-            panel.Children.Add(Section("Simge rengi (Tint / Chameleon)"));
-            var tintChk = new CheckBox
+            var hintCard = MakeCard("Kısayollar");
+            var hintStack = (StackPanel)hintCard.Child;
+            hintStack.Children.Add(new TextBlock
             {
-                Content = "Simgeleri tek renk (beyaz) yap",
-                IsChecked = d.IconTint
-            };
-            panel.Children.Add(tintChk);
-            var fade = MakeSlider(10, 100, d.IconFade);
-            panel.Children.Add(Row("Simge opaklığı", fade));
+                Text = "Ctrl + Alt + Space  →  Tüm çitlerde hızlı arama\n"
+                     + "Ctrl + Alt + F  →  Çitleri 3 saniye öne getir (Peek)\n"
+                     + "Ctrl + Alt + H  →  Tüm çitleri gizle / göster",
+                FontSize = 12,
+                LineHeight = 20,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF))
+            });
+            pageBehavior.Children.Add(hintCard);
 
-            var swatch = new Border
+            // Sekme geçişleri
+            navAppearance.Checked += (s, e) =>
             {
-                Height = 26,
-                Margin = new Thickness(0, 12, 0, 0),
-                CornerRadius = new CornerRadius(4),
-                BorderBrush = System.Windows.Media.Brushes.Gray,
-                BorderThickness = new Thickness(1)
+                pageAppearance.Visibility = Visibility.Visible;
+                pageLayout.Visibility = Visibility.Collapsed;
+                pageBehavior.Visibility = Visibility.Collapsed;
             };
-            panel.Children.Add(swatch);
+            navLayout.Checked += (s, e) =>
+            {
+                pageAppearance.Visibility = Visibility.Collapsed;
+                pageLayout.Visibility = Visibility.Visible;
+                pageBehavior.Visibility = Visibility.Collapsed;
+            };
+            navBehavior.Checked += (s, e) =>
+            {
+                pageAppearance.Visibility = Visibility.Collapsed;
+                pageLayout.Visibility = Visibility.Collapsed;
+                pageBehavior.Visibility = Visibility.Visible;
+            };
 
+            var rightContainer = new StackPanel();
+            rightContainer.Children.Add(pageAppearance);
+            rightContainer.Children.Add(pageLayout);
+            rightContainer.Children.Add(pageBehavior);
+
+            var scroll = new ScrollViewer { Content = rightContainer, Padding = new Thickness(0, 0, 6, 0) };
+            Grid.SetColumn(scroll, 1);
+            Grid.SetRow(scroll, 0);
+            rootGrid.Children.Add(scroll);
+
+            // Alt kapatma butonu
+            var close = new Button
+            {
+                Content = "Tamam",
+                Width = 96,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 10, 6, 0),
+                IsCancel = true
+            };
+            Grid.SetColumn(close, 1);
+            Grid.SetRow(close, 1);
+            rootGrid.Children.Add(close);
+
+            // Canlı güncelleme (mevcut mantık aynen korunur)
             Action update = () =>
             {
                 d.R = (int)rs.Value; d.G = (int)gs.Value; d.B = (int)bs.Value;
@@ -2274,8 +2562,35 @@ namespace ModernFences
                 d.AutoHide = chk.IsChecked == true;
                 d.IconTint = tintChk.IsChecked == true;
                 d.IconFade = (int)fade.Value;
-                swatch.Background = new SolidColorBrush(
+                d.ListView = listChk.IsChecked == true;
+
+                // Değer rozetlerini güncelle
+                aVal.Text = (int)Math.Round(d.A * 100.0 / 255.0) + "%";
+                rVal.Text = d.R.ToString();
+                gVal.Text = d.G.ToString();
+                bVal.Text = d.B.ToString();
+                fadeVal.Text = d.IconFade + "%";
+                wVal.Text = d.Width + " px";
+                hVal.Text = d.Height + " px";
+                icoVal.Text = d.IconSize + " px";
+                corVal.Text = d.Corner + " px";
+
+                // Canlı önizleme çitini güncelle
+                miniTint.Background = new SolidColorBrush(
                     Color.FromArgb((byte)d.A, (byte)d.R, (byte)d.G, (byte)d.B));
+                miniFence.CornerRadius = new CornerRadius(Math.Min(16, d.Corner));
+                double icScale = 16 + ((d.IconSize - 16) / 48.0) * 14;
+                double icOp = Math.Max(0.1, d.IconFade / 100.0);
+                foreach (var ic in miniIconVisuals)
+                {
+                    ic.Width = icScale;
+                    ic.Height = icScale;
+                    ic.Opacity = icOp;
+                    ic.Background = d.IconTint
+                        ? Brushes.White
+                        : new SolidColorBrush((Color)ic.Tag);
+                }
+
                 apply();
             };
 
@@ -2291,28 +2606,70 @@ namespace ModernFences
             chk.Unchecked += (s, e) => update();
             tintChk.Checked += (s, e) => update();
             tintChk.Unchecked += (s, e) => update();
+            listChk.Checked += (s, e) => update();
+            listChk.Unchecked += (s, e) => update();
 
-            var close = new Button
+            DialogChrome.Apply(w, w.Title, rootGrid);
+            // DialogDark yüklendikten sonra stilleri bağla
+            var navStyle = w.TryFindResource("DlgNavRadioStyle") as Style;
+            if (navStyle != null)
             {
-                Content = "Kapat",
-                Width = 80,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 16, 0, 0),
-                IsCancel = true
-            };
-            panel.Children.Add(close);
+                navAppearance.Style = navStyle;
+                navLayout.Style = navStyle;
+                navBehavior.Style = navStyle;
+            }
+            var cardStyle = w.TryFindResource("DlgCardStyle") as Style;
+            if (cardStyle != null)
+            {
+                previewCard.Style = cardStyle;
+                colorCard.Style = cardStyle;
+                tintCard.Style = cardStyle;
+                sizeCard.Style = cardStyle;
+                viewCard.Style = cardStyle;
+                behCard.Style = cardStyle;
+                hintCard.Style = cardStyle;
+            }
+            var priStyle = w.TryFindResource("DlgPrimaryButtonStyle") as Style;
+            if (priStyle != null) close.Style = priStyle;
 
-            DialogChrome.Apply(w, w.Title, new ScrollViewer { Content = panel });
-            update();      // ilk uygulama + örnek renk
+            update();
             w.ShowDialog();
         }
 
-        private static TextBlock Section(string t) => new TextBlock
+        private static RadioButton MakeNav(string text, string pathData, bool isChecked)
         {
-            Text = t,
-            FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 8, 0, 2)
-        };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var icon = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(pathData),
+                Width = 14,
+                Height = 14,
+                Stretch = Stretch.Uniform,
+                Stroke = Brushes.White,
+                StrokeThickness = 1.4,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                Margin = new Thickness(0, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            sp.Children.Add(icon);
+            sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+            return new RadioButton { GroupName = "SettingsNav", Content = sp, IsChecked = isChecked };
+        }
+
+        private static Border MakeCard(string title)
+        {
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            return new Border { Child = st };
+        }
 
         private static Slider MakeSlider(double min, double max, double val) => new Slider
         {
@@ -2324,16 +2681,47 @@ namespace ModernFences
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        private static UIElement Row(string label, Slider s)
+        private static UIElement Row(string label, Slider s, out TextBlock valueText)
         {
-            var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+            var g = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(136) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var l = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+
+            var l = new TextBlock
+            {
+                Text = label,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = label
+            };
+            valueText = new TextBlock
+            {
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var pill = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x38, 0x00, 0x00, 0x00)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 2, 6, 2),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = valueText
+            };
+
             Grid.SetColumn(l, 0);
             Grid.SetColumn(s, 1);
+            Grid.SetColumn(pill, 2);
             g.Children.Add(l);
             g.Children.Add(s);
+            g.Children.Add(pill);
             return g;
         }
     }
@@ -2558,6 +2946,345 @@ namespace ModernFences
         {
             foreach (var c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
             return s;
+        }
+    }
+
+    // =====================================================================
+    //  HIZLI ARAMA ÇUBUĞU (SPOTLIGHT — Ctrl + Alt + Space)
+    // =====================================================================
+    internal static class QuickSearchDialog
+    {
+        private class SearchEntry
+        {
+            public string Name;
+            public string FullPath;
+            public string FenceTitle;
+        }
+
+        private static Window _open;
+
+        public static void Show(App app)
+        {
+            if (_open != null)
+            {
+                try { _open.Activate(); } catch { }
+                return;
+            }
+
+            // Tüm çitlerdeki öğeleri topla (hem normal depolar hem portallar)
+            var all = new List<SearchEntry>();
+            foreach (var f in app.Config.Fences)
+            {
+                string dir = string.IsNullOrEmpty(f.PortalPath) ? app.StorePathFor(f) : f.PortalPath;
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var d in Directory.GetDirectories(dir))
+                        all.Add(new SearchEntry { Name = Path.GetFileName(d), FullPath = d, FenceTitle = f.Title });
+                    foreach (var file in Directory.GetFiles(dir))
+                        all.Add(new SearchEntry { Name = Path.GetFileName(file), FullPath = file, FenceTitle = f.Title });
+                }
+                catch { }
+            }
+
+            var w = new Window
+            {
+                Title = "Çitlerde Ara",
+                Width = 520,
+                SizeToContent = SizeToContent.Height,
+                MaxHeight = 460,
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = false,
+                Background = Brushes.Transparent,
+                ResizeMode = ResizeMode.NoResize,
+                ShowInTaskbar = false,
+                Topmost = true,
+                WindowStartupLocation = WindowStartupLocation.Manual
+            };
+            w.Left = Math.Max(20, (SystemParameters.PrimaryScreenWidth - w.Width) / 2);
+            w.Top = Math.Max(60, SystemParameters.PrimaryScreenHeight * 0.22);
+
+            try
+            {
+                w.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("/ModernFences;component/DialogDark.xaml", UriKind.Relative)
+                });
+            }
+            catch { }
+
+            var root = new Border
+            {
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0xB3, 0x38, 0xBD, 0xF8)),
+                BorderThickness = new Thickness(1.2),
+                CornerRadius = new CornerRadius(12),
+                ClipToBounds = true,
+                SnapsToDevicePixels = true
+            };
+
+            var outer = new Grid();
+            var tint = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0xE8, 0x0F, 0x13, 0x1C)),
+                IsHitTestVisible = false
+            };
+            outer.Children.Add(tint);
+
+            var topGlow = new Border
+            {
+                Height = 2,
+                Margin = new Thickness(24, 0, 24, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false,
+                Background = Application.Current.TryFindResource("PeekTopEdgeBrush") as Brush
+            };
+            outer.Children.Add(topGlow);
+
+            var body = new StackPanel { Margin = new Thickness(12, 10, 12, 10) };
+
+            // Arama giriş satırı
+            var searchBar = new Grid { Height = 36 };
+            searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var mag = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 6,1.5 A 4.5,4.5 0 1 0 6.01,1.5 Z M 9.5,9.5 L 13,13"),
+                Width = 15,
+                Height = 15,
+                Stretch = Stretch.Uniform,
+                Stroke = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            Grid.SetColumn(mag, 0);
+            searchBar.Children.Add(mag);
+
+            var inputGrid = new Grid();
+            var placeholder = new TextBlock
+            {
+                Text = "Çitlerde ara...",
+                Foreground = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
+                FontSize = 14.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+                Margin = new Thickness(2, 0, 0, 0)
+            };
+            var queryBox = new TextBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = Brushes.White,
+                CaretBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+                FontSize = 14.5,
+                Padding = new Thickness(0),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            inputGrid.Children.Add(placeholder);
+            inputGrid.Children.Add(queryBox);
+            Grid.SetColumn(inputGrid, 1);
+            searchBar.Children.Add(inputGrid);
+
+            var shortcutPill = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(7, 2, 7, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "ESC",
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(0x9E, 0xFF, 0xFF, 0xFF))
+                }
+            };
+            Grid.SetColumn(shortcutPill, 2);
+            searchBar.Children.Add(shortcutPill);
+            body.Children.Add(searchBar);
+
+            var divider = new Border
+            {
+                Height = 1,
+                Margin = new Thickness(0, 8, 0, 6),
+                Background = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+                Visibility = Visibility.Collapsed
+            };
+            body.Children.Add(divider);
+
+            var resultsList = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                MaxHeight = 320,
+                Visibility = Visibility.Collapsed
+            };
+            body.Children.Add(resultsList);
+
+            var emptyHint = new TextBlock
+            {
+                Text = "Eşleşen öğe bulunamadı.",
+                Foreground = new SolidColorBrush(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF)),
+                FontSize = 12,
+                Margin = new Thickness(4, 6, 4, 4),
+                Visibility = Visibility.Collapsed
+            };
+            body.Children.Add(emptyHint);
+
+            outer.Children.Add(body);
+            root.Child = outer;
+            w.Content = root;
+
+            Action<SearchEntry> launch = entry =>
+            {
+                if (entry == null) return;
+                w.Close();
+                try { Process.Start(new ProcessStartInfo { FileName = entry.FullPath, UseShellExecute = true }); }
+                catch (Exception ex) { MessageBox.Show("Açılamadı: " + ex.Message); }
+            };
+
+            Action populate = () =>
+            {
+                string q = (queryBox.Text ?? "").Trim();
+                placeholder.Visibility = q.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                resultsList.Items.Clear();
+
+                int shown = 0;
+                foreach (var e in all)
+                {
+                    if (q.Length > 0 &&
+                        e.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
+                        (e.FenceTitle == null || e.FenceTitle.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0))
+                        continue;
+
+                    var row = new Grid { Margin = new Thickness(2, 2, 2, 2) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var ico = new Image
+                    {
+                        Width = 20,
+                        Height = 20,
+                        Source = Native.GetIconSource(e.FullPath, 20),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        HorizontalAlignment = HorizontalAlignment.Left
+                    };
+                    Grid.SetColumn(ico, 0);
+
+                    var nameTxt = new TextBlock
+                    {
+                        Text = e.Name,
+                        FontSize = 13,
+                        Foreground = Brushes.White,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(4, 0, 10, 0)
+                    };
+                    Grid.SetColumn(nameTxt, 1);
+
+                    var badge = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromArgb(0x2B, 0x38, 0xBD, 0xF8)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8)),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(8, 2, 8, 2),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock
+                        {
+                            Text = string.IsNullOrEmpty(e.FenceTitle) ? "Çit" : e.FenceTitle,
+                            FontSize = 11,
+                            Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC))
+                        }
+                    };
+                    Grid.SetColumn(badge, 2);
+
+                    row.Children.Add(ico);
+                    row.Children.Add(nameTxt);
+                    row.Children.Add(badge);
+
+                    var item = new ListBoxItem { Content = row, Tag = e };
+                    item.MouseLeftButtonUp += (s, ev) => launch(e);
+                    resultsList.Items.Add(item);
+
+                    shown++;
+                    if (shown >= 10) break;
+                }
+
+                divider.Visibility = (shown > 0 || q.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
+                resultsList.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
+                emptyHint.Visibility = (shown == 0 && q.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
+                if (shown > 0) resultsList.SelectedIndex = 0;
+            };
+
+            queryBox.TextChanged += (s, e) => populate();
+            w.PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Escape) { w.Close(); e.Handled = true; }
+                else if (e.Key == Key.Down && resultsList.Items.Count > 0)
+                {
+                    resultsList.SelectedIndex = (resultsList.SelectedIndex + 1) % resultsList.Items.Count;
+                    resultsList.ScrollIntoView(resultsList.SelectedItem);
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Up && resultsList.Items.Count > 0)
+                {
+                    resultsList.SelectedIndex = (resultsList.SelectedIndex - 1 + resultsList.Items.Count) % resultsList.Items.Count;
+                    resultsList.ScrollIntoView(resultsList.SelectedItem);
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Enter && resultsList.SelectedItem is ListBoxItem li)
+                {
+                    launch(li.Tag as SearchEntry);
+                    e.Handled = true;
+                }
+            };
+
+            w.SourceInitialized += (s, e) =>
+            {
+                try
+                {
+                    IntPtr hwnd = new WindowInteropHelper(w).Handle;
+                    bool glass;
+                    int radius = Native.ApplyGlass(hwnd, 12, out glass);
+                    root.CornerRadius = new CornerRadius(radius);
+
+                    var srcHwnd = HwndSource.FromHwnd(hwnd);
+                    if (srcHwnd != null && srcHwnd.CompositionTarget != null)
+                        srcHwnd.CompositionTarget.BackgroundColor = Colors.Black;
+
+                    var img = App.BlurredWallpaper;
+                    if (img != null)
+                    {
+                        double k = App.WallScale;
+                        root.Background = new ImageBrush(img)
+                        {
+                            Stretch = Stretch.Fill,
+                            ViewboxUnits = BrushMappingMode.Absolute,
+                            ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                            Viewport = new Rect(0, 0, 1, 1),
+                            Viewbox = new Rect((w.Left - App.WallLeft) * k, (w.Top - App.WallTop) * k,
+                                               Math.Max(1, w.Width * k), Math.Max(1, 360 * k))
+                        };
+                    }
+                    else root.Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x13, 0x1C));
+                }
+                catch { }
+            };
+
+            w.Deactivated += (s, e) => { try { w.Close(); } catch { } };
+            w.Closed += (s, e) => { _open = null; };
+            w.Loaded += (s, e) => { populate(); queryBox.Focus(); };
+
+            _open = w;
+            w.Show();
+            w.Activate();
         }
     }
 }

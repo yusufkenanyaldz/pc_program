@@ -10,18 +10,28 @@
     <!-- Çerçeve ve ayırıcılar -->
     <SolidColorBrush x:Key="SurfaceHairlineBorderBrush" Color="#33FFFFFF" />
     <SolidColorBrush x:Key="HeaderDividerBrush" Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="ListRowDividerBrush" Color="#14FFFFFF" />
 
     <!-- Metinler -->
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5FFFFFF" />
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A6FFFFFF" />
     <SolidColorBrush x:Key="TextMutedBrush" Color="#7AFFFFFF" />
+    <SolidColorBrush x:Key="DangerTextBrush" Color="#FFF87171" />
 
     <!-- Vurgu, Drop ve Peek -->
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#2B38BDF8" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#FF7DD3FC" />
     <SolidColorBrush x:Key="DropOverlayFillBrush" Color="#2438BDF8" />
     <SolidColorBrush x:Key="DropOverlayBorderBrush" Color="#E638BDF8" />
-    <SolidColorBrush x:Key="DropPillBackgroundBrush" Color="#E60F172A" />
+    <SolidColorBrush x:Key="DropPillBackgroundBrush" Color="#FF0EA5E9" />
     <SolidColorBrush x:Key="PeekBorderBrush" Color="#B338BDF8" />
+
+    <!-- Başlık öğe sayısı rozeti -->
+    <SolidColorBrush x:Key="BadgeNormalBackgroundBrush" Color="#1FFFFFFF" />
+    <SolidColorBrush x:Key="BadgeNormalBorderBrush" Color="#2EFFFFFF" />
+    <SolidColorBrush x:Key="BadgeCollapsedBackgroundBrush" Color="#3338BDF8" />
+    <SolidColorBrush x:Key="BadgeCollapsedBorderBrush" Color="#B338BDF8" />
 
     <!-- Üst kenar elektrik mavisi ışık çizgisi (Seçenek B imzası) -->
     <LinearGradientBrush x:Key="PeekTopEdgeBrush" StartPoint="0,0" EndPoint="1,0">
@@ -48,6 +58,10 @@
     <SolidColorBrush x:Key="CardHoverBorderBrush" Color="#E638BDF8" />
     <SolidColorBrush x:Key="CardReorderTargetBrush" Color="#4738BDF8" />
 
+    <!-- Kompakt Liste Satırı -->
+    <SolidColorBrush x:Key="ListRowHoverBrush" Color="#2638BDF8" />
+    <SolidColorBrush x:Key="ListRowHoverBorderBrush" Color="#9938BDF8" />
+
     <!-- Başlık butonları -->
     <SolidColorBrush x:Key="HeaderButtonHoverBrush" Color="#24FFFFFF" />
     <SolidColorBrush x:Key="HeaderButtonPressedBrush" Color="#3BFFFFFF" />
@@ -69,6 +83,15 @@
 
     <!-- İkincil pencereler (Ayarlar vb.) için koyu füme cam zemin -->
     <SolidColorBrush x:Key="DialogGlassBackgroundBrush" Color="#D912161E" />
+
+    <!-- Cam Sağ Tık Menüsü -->
+    <SolidColorBrush x:Key="MenuSurfaceBrush" Color="#F212161F" />
+    <SolidColorBrush x:Key="MenuBorderBrush" Color="#38FFFFFF" />
+    <SolidColorBrush x:Key="MenuHoverBrush" Color="#2E38BDF8" />
+    <SolidColorBrush x:Key="MenuHoverBorderBrush" Color="#9938BDF8" />
+    <SolidColorBrush x:Key="MenuDangerHoverBrush" Color="#38E11D48" />
+    <SolidColorBrush x:Key="MenuDangerHoverBorderBrush" Color="#99F87171" />
+    <SolidColorBrush x:Key="MenuSeparatorBrush" Color="#1FFFFFFF" />
 
     <!-- ==================== OKUNABİLİRLİK GÖLGESİ ==================== -->
     <DropShadowEffect x:Key="TextReadabilityShadow"
@@ -149,7 +172,6 @@
     </Style>
 
     <!-- ==================== SEKME BUTON STİLİ (ALT ÇİZGİLİ KESKİN VURGU) ==================== -->
-    <!-- Kod tarafında aktif sekme için btn.Tag = "Active" atanır -->
     <Style x:Key="FenceTabButtonStyle" TargetType="Button">
         <Setter Property="MinHeight" Value="24" />
         <Setter Property="Padding" Value="8,3,8,6" />
@@ -197,7 +219,7 @@
         </Setter>
     </Style>
 
-    <!-- ==================== ÖĞE KARTI STİLİ (SEÇENEK B: FÜME KUTU + MAVİ HOVER) ==================== -->
+    <!-- ==================== ÖĞE KARTI STİLİ (IZGARA MODU) ==================== -->
     <Style x:Key="FenceItemCardStyle" TargetType="Border">
         <Setter Property="CornerRadius" Value="6" />
         <Setter Property="Background" Value="{StaticResource CardNormalBrush}" />
@@ -207,18 +229,13 @@
         <Setter Property="Padding" Value="4,6,4,4" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
-        <!-- DİKKAT: RenderTransform burada TANIMLANMAZ. Stil mühürlenirken
-             Freezable setter değerleri dondurulur ve bütün kartlar aynı örneği
-             paylaşır; dondurulmuş transform üzerinde animasyon çalışmaz ve
-             basılı tutma animasyonu çalışma zamanında istisna atar.
-             Her kart kendi ScaleTransform'unu AddCard içinde alır. -->
+        <!-- RenderTransform her kart için AddCard içinde ayrı oluşturulur (Freezable kilidini önler) -->
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter Property="Background" Value="{StaticResource CardHoverBrush}" />
                 <Setter Property="BorderBrush" Value="{StaticResource CardHoverBorderBrush}" />
             </Trigger>
 
-            <!-- Basılı tutma geri bildirimi (80 ms basma, 120 ms bırakma) -->
             <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonDown">
                 <BeginStoryboard>
                     <Storyboard>
@@ -278,6 +295,27 @@
         </Style.Triggers>
     </Style>
 
+    <!-- ==================== KOMPAKT LİSTE SATIRI STİLİ ==================== -->
+    <Style x:Key="FenceListRowStyle" TargetType="Border">
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{StaticResource ListRowDividerBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Margin" Value="0,1,0,1" />
+        <Setter Property="Padding" Value="8,5,10,5" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{StaticResource ListRowHoverBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource ListRowHoverBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="7,4,9,4" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- Kart dosya adı TextBlock stili -->
     <Style x:Key="FenceItemLabelStyle" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
@@ -288,6 +326,185 @@
         <Setter Property="MaxHeight" Value="32" />
         <Setter Property="Margin" Value="0,5,0,0" />
         <Setter Property="Effect" Value="{StaticResource TextReadabilityShadow}" />
+    </Style>
+
+    <!-- ==================== ÖZEL CAM SAĞ TIK MENÜSÜ ==================== -->
+    <Style x:Key="FenceMenuSeparatorStyle" TargetType="Separator">
+        <Setter Property="Margin" Value="8,4,8,4" />
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Separator">
+                    <Border Height="1" Background="{StaticResource MenuSeparatorBrush}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FenceMenuItemStyle" TargetType="MenuItem">
+        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="Padding" Value="10,6,12,6" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Grid>
+                        <Border x:Name="ItemBorder"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Margin="4,1,4,1"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- İşaret (IsCheckable) veya özel simge -->
+                                <ContentPresenter x:Name="IconPresenter"
+                                                  Grid.Column="0"
+                                                  ContentSource="Icon"
+                                                  HorizontalAlignment="Left"
+                                                  VerticalAlignment="Center" />
+                                <Path x:Name="CheckMark"
+                                      Grid.Column="0"
+                                      Data="M 1.5,5.5 L 4.5,8.5 L 10.5,2"
+                                      Width="12" Height="10"
+                                      Stroke="{StaticResource AccentBrush}"
+                                      StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      HorizontalAlignment="Left"
+                                      VerticalAlignment="Center"
+                                      Visibility="Collapsed" />
+
+                                <!-- Başlık -->
+                                <ContentPresenter Grid.Column="1"
+                                                  ContentSource="Header"
+                                                  VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True" />
+
+                                <!-- Alt menü oku -->
+                                <Path x:Name="SubmenuArrow"
+                                      Grid.Column="2"
+                                      Margin="12,0,0,0"
+                                      Data="M 0,0 L 4,4 L 0,8"
+                                      Width="5" Height="8"
+                                      Stroke="{StaticResource TextSecondaryBrush}"
+                                      StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      VerticalAlignment="Center"
+                                      Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Alt menü açılır penceresi -->
+                        <Popup x:Name="PART_Popup"
+                               AllowsTransparency="True"
+                               Placement="Right"
+                               HorizontalOffset="-2"
+                               VerticalOffset="-4"
+                               Focusable="False"
+                               IsOpen="{Binding Path=IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                               PopupAnimation="Fade">
+                            <Border Background="{StaticResource MenuSurfaceBrush}"
+                                    BorderBrush="{StaticResource MenuBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="10"
+                                    Padding="0,4,0,4"
+                                    MinWidth="150">
+                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="IconPresenter" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Role" Value="SubmenuHeader">
+                            <Setter TargetName="SubmenuArrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="ItemBorder" Property="Background" Value="{StaticResource MenuHoverBrush}" />
+                            <Setter TargetName="ItemBorder" Property="BorderBrush" Value="{StaticResource MenuHoverBorderBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FenceMenuItemDangerStyle" TargetType="MenuItem" BasedOn="{StaticResource FenceMenuItemStyle}">
+        <Setter Property="Foreground" Value="{StaticResource DangerTextBrush}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="ItemBorder"
+                            Background="Transparent"
+                            BorderBrush="Transparent"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Margin="4,1,4,1"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter Grid.Column="0"
+                                              ContentSource="Icon"
+                                              HorizontalAlignment="Left"
+                                              VerticalAlignment="Center" />
+                            <ContentPresenter Grid.Column="1"
+                                              ContentSource="Header"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="ItemBorder" Property="Background" Value="{StaticResource MenuDangerHoverBrush}" />
+                            <Setter TargetName="ItemBorder" Property="BorderBrush" Value="{StaticResource MenuDangerHoverBorderBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FenceContextMenuStyle" TargetType="ContextMenu">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource FenceMenuItemStyle}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="{StaticResource MenuSurfaceBrush}"
+                            BorderBrush="{StaticResource MenuBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="0,5,0,5"
+                            MinWidth="196">
+                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!-- ==================== İNCE SCROLLBAR VE SCROLLVIEWER ==================== -->
