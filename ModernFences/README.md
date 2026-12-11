@@ -13,7 +13,7 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
 - 🖼️ **Gerçek Windows ikonları** — exe/excel/resim/klasör (`SHGetFileInfo`),
   önbellekli
 - ↔️ **Taşıma** (başlıktan) + **kenardan boyutlandırma**
-- ⬍ **Aç/Kapat** (collapse)
+- ⬍ **Aç/Kapat** (collapse) — yumuşak geçişli, daralt simgesi döner
 - 🎚️ **Ayarlar** (başlığa sağ tık → Ayarlar): renk (R/G/B), şeffaflık,
   genişlik/yükseklik, **simge boyutu, köşe yuvarlaklığı, sıralama, kilit** —
   canlı önizleme
@@ -22,6 +22,15 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   gösterilir (FileSystemWatcher), dosya taşınmaz
 - 🤖 **Otomatik kurallar** — masaüstüne düşen dosyayı uzantısına/adına göre
   doğru çite taşır (sağ tık → Otomatik Kurallar…)
+- 🎨 **Görsel tasarım tek sözlükte** (`Styles.xaml`) — kart, etiket, sekme,
+  scrollbar ve başlık düğmesi stilleri; tüm çit pencereleri paylaşır
+- ✨ **Animasyonlar** — aç/kapat, başlık düğmelerinin belirmesi, sürükleme
+  katmanı, kart basılı tutma ve peek göstergesi. Hepsi tek seferlik ve
+  ≤ 200 ms; sürekli/döngüsel efekt yok (pencereler masaüstünde hep açık durur)
+- 🫳 **Sürükle-bırak geri bildirimi** — pencere çapında vurgulama katmanı ve
+  "Buraya bırak" etiketi; yeniden dizerken hedef kart işaretlenir
+- 📭 **Boş ve hata durumları** — "buraya sürükleyin" yönlendirmesi ve
+  okunamayan klasör için ayrı hata katmanı
 - ⌨️ **Kısayollar** — `Ctrl+Alt+H` tümünü gizle/göster · `Ctrl+Alt+F` öne
   getir (peek)
 - 🔔 **Tepsi simgesi** — tümünü göster/gizle, yeni pencere, sayfa, snapshot,
@@ -58,7 +67,8 @@ Kod derlemek istemiyorsan hazır paketi indir:
 3. Kurulum sırasında "Windows açılışında başlat" kutusunu işaretleyebilirsin.
 
 Henüz Release yoksa: **Actions → Kurulum paketi → Run workflow** → "surum"
-kutusuna `v1.0.0` yazıp çalıştır; paketler derlenip o etiketle yayımlanır.
+kutusuna `v1.1.0` gibi bir etiket yazıp çalıştır; paketler derlenip o
+etiketle yayımlanır. Aynı etiketi tekrar verirsen dosyalar güncellenir.
 
 Paket **self-contained**'dir: ayrıca .NET kurmana gerek yok. Taşınabilir
 kullanım için `ModernFences-portable-win-x64.zip` dosyasını bir klasöre açıp
