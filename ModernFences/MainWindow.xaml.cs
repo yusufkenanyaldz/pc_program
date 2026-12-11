@@ -188,9 +188,26 @@ namespace ModernFences
         }
 
         /// <summary>Pencereyi masaüstünün hemen üstüne geri koyar (App çağırır).</summary>
+        /// <summary>
+        /// "Masaüstünü göster" bütün pencereleri küçültüyor; çitler masaüstü
+        /// parçası olduğu için küçülmemeli, yerinde kalmalı.
+        /// </summary>
+        protected override void OnStateChanged(EventArgs e)
+        {
+            base.OnStateChanged(e);
+            if (WindowState != WindowState.Normal)
+            {
+                try { WindowState = WindowState.Normal; }
+                catch (Exception ex) { App.LogError(ex); }
+            }
+        }
+
         public void NudgeZOrder()
         {
             if (_peek) return;
+            // Bekçi artık koşulsuz çalıştığı için, taşıma/boyutlandırma
+            // sırasında araya girmesin.
+            if (Mouse.LeftButton == MouseButtonState.Pressed) return;
             try
             {
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;

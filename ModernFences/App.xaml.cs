@@ -155,6 +155,7 @@ namespace ModernFences
             catch (Exception ex) { LogError(ex); }
 
             BuildWallpaper();
+            StartWallpaperWatch();
             SystemEvents.UserPreferenceChanged += (s, ev) =>
             {
                 if (ev.Category == UserPreferenceCategory.Desktop ||
@@ -170,9 +171,11 @@ namespace ModernFences
             // çitler onun arkasında kalıyordu. Masaüstü öne geldiğinde
             // pencereleri masaüstünün hemen üstüne geri koy.
             _zWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            // Koşulsuz: "Masaüstünü göster" köşesine tıklandığında ön plan
+            // penceresi masaüstü OLMUYOR (görev çubuğu oluyor), bu yüzden
+            // eski "yalnızca masaüstü öndeyse" koşulu çitleri kayıp bırakıyordu.
             _zWatch.Tick += (s, ev) =>
             {
-                if (!Native.IsDesktopForeground()) return;
                 foreach (var w in _windows) w.NudgeZOrder();
             };
             _zWatch.Start();
@@ -260,8 +263,8 @@ namespace ModernFences
         public static event Action WallpaperRefreshed;
 
         private string _wallSignature;
-        private DispatcherTimer _wallRetry;
-        private int _wallTries;
+        private DispatcherTimer _wallWatch;
+        private DateTime _wallFastUntil;
 
         /// <summary>
         /// Duvar kâğıdı değişimini bekler. Windows yeni duvar kâğıdını arka
@@ -271,25 +274,45 @@ namespace ModernFences
         /// </summary>
         public void ScheduleWallpaperRebuild()
         {
-            _wallTries = 0;
-            if (_wallRetry == null)
+            // Hızlı kipe geç: değişim olayı geldiğinde Windows yeni duvar
+            // kâğıdını henüz yazmamış olabiliyor.
+            _wallFastUntil = DateTime.UtcNow.AddSeconds(20);
+            if (_wallWatch != null) _wallWatch.Interval = TimeSpan.FromMilliseconds(400);
+            CheckWallpaperChanged();
+        }
+
+        /// <summary>
+        /// Duvar kâğıdı değişimini SÜREKLİ yoklar. Olaylara güvenilemiyor:
+        /// Windows Spotlight ve slayt gösterisi görüntüyü hiçbir bildirim
+        /// göndermeden değiştirebiliyor, elle değişimde de dosya olaydan
+        /// saniyeler sonra yazılıyor. Yoklama yalnızca birkaç dosyanın
+        /// tarih/boyut bilgisine bakar, ucuzdur.
+        /// </summary>
+        private void StartWallpaperWatch()
+        {
+            if (_wallWatch != null) return;
+            _wallWatch = new DispatcherTimer(DispatcherPriority.Background)
             {
-                _wallRetry = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-                _wallRetry.Tick += (s, e) =>
-                {
-                    _wallTries++;
-                    string sig = Native.GetWallpaperSignature();
-                    if (sig != _wallSignature)
-                    {
-                        _wallRetry.Stop();
-                        BuildWallpaper();
-                        return;
-                    }
-                    if (_wallTries >= 30) _wallRetry.Stop();
-                };
+                Interval = TimeSpan.FromMilliseconds(400)
+            };
+            _wallFastUntil = DateTime.UtcNow.AddSeconds(20);
+            _wallWatch.Tick += (s, e) =>
+            {
+                if (DateTime.UtcNow > _wallFastUntil &&
+                    _wallWatch.Interval < TimeSpan.FromSeconds(3))
+                    _wallWatch.Interval = TimeSpan.FromSeconds(3);
+                CheckWallpaperChanged();
+            };
+            _wallWatch.Start();
+        }
+
+        private void CheckWallpaperChanged()
+        {
+            try
+            {
+                if (Native.GetWallpaperSignature() != _wallSignature) BuildWallpaper();
             }
-            _wallRetry.Stop();
-            _wallRetry.Start();
+            catch (Exception ex) { LogError(ex); }
         }
 
         private static string _tempWall;
@@ -1843,15 +1866,27 @@ namespace ModernFences
         /// </summary>
         public static string GetWallpaperSignature()
         {
-            string path = GetWallpaperPath();
-            if (string.IsNullOrEmpty(path)) return "(yok)";
+            // Tek yola bakmak yetmiyor: Windows kimi zaman TranscodedWallpaper
+            // yerine CachedFiles altına yeni bir dosya yazıyor, Spotlight ise
+            // SPI/kayıt defteri yolunu hiç doldurmuyor. Bu yüzden imza bütün
+            // adayları kapsar; herhangi biri değişirse zemin yenilenir.
             try
             {
-                var fi = new FileInfo(path);
-                if (!fi.Exists) return path;
-                return path + "|" + fi.LastWriteTimeUtc.Ticks + "|" + fi.Length;
+                var sb = new System.Text.StringBuilder();
+                foreach (var path in GetWallpaperCandidates())
+                {
+                    try
+                    {
+                        var fi = new FileInfo(path);
+                        sb.Append(path).Append('|')
+                          .Append(fi.LastWriteTimeUtc.Ticks).Append('|')
+                          .Append(fi.Length).Append(';');
+                    }
+                    catch { sb.Append(path).Append(";"); }
+                }
+                return sb.Length == 0 ? "(yok)" : sb.ToString();
             }
-            catch { return path; }
+            catch { return "(hata)"; }
         }
 
         // --- Masaüstü katmanının z-sırası ---
