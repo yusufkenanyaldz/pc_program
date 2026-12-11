@@ -10,6 +10,11 @@ on:
     paths-ignore:
       - '**.md'
   workflow_dispatch:
+    inputs:
+      surum:
+        description: 'Release olarak yayınlanacak etiket (örn. v1.0.0). Boş bırakılırsa yalnızca artifact üretilir.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -55,13 +60,26 @@ jobs:
             installer/Output/*.exe
             ModernFences-portable-win-x64.zip
 
-      - name: Sürüm yayınla (yalnızca v* etiketinde)
-        if: startsWith(github.ref, 'refs/tags/v')
+      # v* etiketi atıldığında ya da "Run workflow" kutusuna sürüm yazıldığında
+      # dosyaları kalıcı bir Release'e koyar.
+      - name: Sürüm yayınla
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.surum != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "${{ github.ref_name }}"
-          installer/Output/ModernFences-Setup-x64.exe
-          ModernFences-portable-win-x64.zip
-          --title "Modern Fences ${{ github.ref_name }}"
-          --notes "Windows x64 kurulum paketi. Kurulum için .NET yüklemeniz gerekmez (self-contained)."
+          TAG: ${{ inputs.surum != '' && inputs.surum || github.ref_name }}
+        run: |
+          $files = @("installer/Output/ModernFences-Setup-x64.exe",
+                     "ModernFences-portable-win-x64.zip")
+          $notes = "Windows x64 kurulum paketi.`n`n" +
+                   "- ModernFences-Setup-x64.exe - kurulum sihirbazi (yonetici gerekmez)`n" +
+                   "- ModernFences-portable-win-x64.zip - tasinabilir surum`n`n" +
+                   "Self-contained: ayrica .NET kurmaniz gerekmez."
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release zaten var, dosyalar guncelleniyor: $env:TAG"
+            gh release upload $env:TAG @files --clobber
+          } else {
+            Write-Host "Release olusturuluyor: $env:TAG"
+            gh release create $env:TAG @files --title "Modern Fences $env:TAG" --notes $notes --target $env:GITHUB_SHA
+          }
+          if ($LASTEXITCODE -ne 0) { exit 1 }

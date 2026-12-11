@@ -57,6 +57,9 @@ Kod derlemek istemiyorsan hazır paketi indir:
 2. Çalıştır. Yönetici yetkisi istemez, varsayılan olarak kullanıcı profiline kurar.
 3. Kurulum sırasında "Windows açılışında başlat" kutusunu işaretleyebilirsin.
 
+Henüz Release yoksa: **Actions → Kurulum paketi → Run workflow** → "surum"
+kutusuna `v1.0.0` yazıp çalıştır; paketler derlenip o etiketle yayımlanır.
+
 Paket **self-contained**'dir: ayrıca .NET kurmana gerek yok. Taşınabilir
 kullanım için `ModernFences-portable-win-x64.zip` dosyasını bir klasöre açıp
 `ModernFences.exe`'yi çalıştırman yeterli.
