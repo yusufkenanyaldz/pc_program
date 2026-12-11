@@ -292,6 +292,54 @@ namespace ModernFences
             _wallRetry.Start();
         }
 
+        private static string _tempWall;
+
+        /// <summary>
+        /// Duvar kâğıdını her çağrıda YENİ bir geçici ada kopyalar; böylece
+        /// WPF'in URI önbelleği hiç devreye girmez. Bir önceki kopya silinir.
+        /// </summary>
+        private static string CopyToTempWallpaper(string source)
+        {
+            try
+            {
+                string dir = Path.Combine(Path.GetTempPath(), "ModernFences");
+                Directory.CreateDirectory(dir);
+
+                // Eskiyenleri topla (uygulama çökmüşse kalmış olabilir)
+                try
+                {
+                    foreach (var old in Directory.GetFiles(dir, "wall_*.img"))
+                        if (!string.Equals(old, _tempWall, StringComparison.OrdinalIgnoreCase))
+                            TryDelete(old);
+                }
+                catch { }
+
+                string dest = Path.Combine(dir,
+                    "wall_" + DateTime.UtcNow.Ticks.ToString() + ".img");
+
+                // Explorer dosyayı açık tutuyor olabilir: paylaşım kipi geniş.
+                using (var fs = new FileStream(source, FileMode.Open, FileAccess.Read,
+                           FileShare.ReadWrite | FileShare.Delete))
+                using (var outFs = new FileStream(dest, FileMode.Create, FileAccess.Write,
+                           FileShare.None))
+                {
+                    fs.CopyTo(outFs);
+                }
+                if (new FileInfo(dest).Length < 1024) { TryDelete(dest); return null; }
+
+                TryDelete(_tempWall);
+                _tempWall = dest;
+                return dest;
+            }
+            catch { return null; }
+        }
+
+        private static void TryDelete(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+
         public void BuildWallpaper()
         {
             try
@@ -306,33 +354,50 @@ namespace ModernFences
                 int pw = (int)Math.Max(1, Math.Round(vw * WallScale));
                 int ph = (int)Math.Max(1, Math.Round(vh * WallScale));
 
-                BitmapImage src = null;
-                string path = Native.GetWallpaperPath();
-                WallDiagnostics = "yol=" + (path ?? "(yok)");
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                BitmapSource src = null;
+                var cands = Native.GetWallpaperCandidates();
+                WallDiagnostics = "aday=" + cands.Count;
+                string used = null, lastErr = null;
+
+                // StreamSource KULLANILMAZ. v1.4.0'da UriSource ile cam
+                // çalışıyordu; 1.4.1'de akışa geçince bir daha gelmedi.
+                // Bayatlama sorunu (Windows duvar kâğıdını hep aynı
+                // TranscodedWallpaper yoluna yazar, WPF'in URI önbelleği de
+                // eski görüntüyü geri verir) dosyayı HER SEFERİNDE yeni bir
+                // geçici ada kopyalayarak çözülür: yol her defasında farklı
+                // olduğu için önbellek hiç devreye girmez.
+                foreach (var cand in cands)
                 {
-                    // UriSource KULLANILMAZ: Windows duvar kâğıdını hep aynı
-                    // TranscodedWallpaper yoluna yazdığı için WPF'in URI
-                    // önbelleği eski görüntüyü geri verirdi.
-                    // Dosya da AÇIK BIRAKILMAZ: IgnoreImageCache ile WPF
-                    // StreamSource'a referans tutuyor ve akış kapanınca
-                    // çözme/Freeze patlıyordu (v1.4.1'de cam bu yüzden gitti).
-                    // Bayt dizisi belleğe alınır, MemoryStream açık kalır.
-                    byte[] bytes = File.ReadAllBytes(path);
-                    var ms = new MemoryStream(bytes, false);
-                    src = new BitmapImage();
-                    src.BeginInit();
-                    src.StreamSource = ms;
-                    src.CacheOption = BitmapCacheOption.OnLoad;
-                    src.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-                    // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
-                    src.DecodePixelWidth = pw;
-                    src.EndInit();
-                    src.Freeze();
-                    WallDiagnostics += ", dosya=" + bytes.Length + "B"
-                                     + ", görüntü=" + src.PixelWidth + "x" + src.PixelHeight;
+                    string temp = null;
+                    try
+                    {
+                        temp = CopyToTempWallpaper(cand);
+                        if (temp == null) continue;
+
+                        var bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.UriSource = new Uri(temp);
+                        bi.CacheOption = BitmapCacheOption.OnLoad;
+                        // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
+                        bi.DecodePixelWidth = pw;
+                        bi.EndInit();
+                        bi.Freeze();
+                        if (bi.PixelWidth < 2 || bi.PixelHeight < 2) continue;
+
+                        src = bi;
+                        used = cand;
+                        WallDiagnostics += ", görüntü=" + bi.PixelWidth + "x" + bi.PixelHeight;
+                        break;
+                    }
+                    catch (Exception ex) { lastErr = ex.GetType().Name + " (" + Path.GetFileName(cand) + ")"; }
+                    finally
+                    {
+                        // OnLoad ile görüntü belleğe alındı; dosya artık gereksiz.
+                        if (temp != null && src == null) TryDelete(temp);
+                    }
                 }
-                else WallDiagnostics += " (dosya yok, düz renk kullanılıyor)";
+                WallDiagnostics += ", yol=" + (used ?? "(okunabilen dosya yok)");
+                if (used == null && lastErr != null) WallDiagnostics += " son hata=" + lastErr;
 
                 var visual = new DrawingVisual();
                 using (var dc = visual.RenderOpen())
@@ -359,8 +424,14 @@ namespace ModernFences
                     RenderingBias = RenderingBias.Performance
                 };
 
+                // RenderTargetBitmap, KENDİSİNE VERİLEN görselin Effect'ini
+                // uygulamaz; bir kapsayıcıya alınınca çocuk olarak işlenir
+                // ve bulanıklık gerçekten uygulanır.
+                var host = new ContainerVisual();
+                host.Children.Add(visual);
+
                 var rtb = new RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
-                rtb.Render(visual);
+                rtb.Render(host);
                 rtb.Freeze();
                 BlurredWallpaper = rtb;
                 WallDiagnostics += ", cam=" + pw + "x" + ph + " TAMAM";
@@ -372,6 +443,7 @@ namespace ModernFences
             catch (Exception ex)
             {
                 WallDiagnostics += " — HATA: " + ex.GetType().Name + ": " + ex.Message;
+                LogLine("DUVAR KÂĞIDI: " + WallDiagnostics);
                 LogError(ex);
             }
         }
@@ -1682,19 +1754,85 @@ namespace ModernFences
 
         private const uint SPI_GETDESKWALLPAPER = 0x0073;
 
-        public static string GetWallpaperPath()
+        /// <summary>
+        /// Duvar kâğıdı dosyası için sırayla denenecek adaylar.
+        /// SPI_GETDESKWALLPAPER tek başına yetmiyor: Windows Spotlight,
+        /// slayt gösterisi veya başka bir uygulamanın ayarladığı duvar
+        /// kâğıdında boş dize ya da artık var olmayan bir yol dönebiliyor.
+        /// TranscodedWallpaper ise duvar kâğıdı nereden gelirse gelsin
+        /// Windows tarafından yazılıyor, bu yüzden en güvenilir ikinci adım.
+        /// </summary>
+        public static List<string> GetWallpaperCandidates()
         {
+            var list = new List<string>();
+            Action<string> add = v =>
+            {
+                if (string.IsNullOrEmpty(v)) return;
+                try
+                {
+                    v = Environment.ExpandEnvironmentVariables(v.Trim());
+                    if (v.Length == 0 || !File.Exists(v)) return;
+                    foreach (var have in list)
+                        if (string.Equals(have, v, StringComparison.OrdinalIgnoreCase)) return;
+                    list.Add(v);
+                }
+                catch { }
+            };
+
+            // 1) Sistemin bildirdiği yol
             try
             {
                 var sb = new System.Text.StringBuilder(520);
                 if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0))
-                {
-                    string p = sb.ToString().Trim();
-                    if (p.Length > 0) return p;
-                }
+                    add(sb.ToString());
             }
             catch { }
-            return null;
+
+            // 2) Kayıt defterindeki yol
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop"))
+                    if (k != null) add(k.GetValue("WallPaper") as string);
+            }
+            catch { }
+
+            string themes = null;
+            try
+            {
+                themes = Path.Combine(Environment.GetFolderPath(
+                    Environment.SpecialFolder.ApplicationData),
+                    @"Microsoft\Windows\Themes");
+            }
+            catch { }
+
+            // 3) Windows'un yeniden kodladığı kopya (uzantısı yok; biçimi
+            //    akıştan okuduğumuz için bu sorun değil)
+            if (themes != null) add(Path.Combine(themes, "TranscodedWallpaper"));
+
+            // 4) Çok ekranlı kurulumda ekran başına yazılan kopyalar
+            if (themes != null) add(Path.Combine(themes, "CachedFiles", "TranscodedWallpaper"));
+            if (themes != null)
+            {
+                try
+                {
+                    string cache = Path.Combine(themes, "CachedFiles");
+                    if (Directory.Exists(cache))
+                    {
+                        var files = new List<FileInfo>();
+                        foreach (var f in Directory.GetFiles(cache)) files.Add(new FileInfo(f));
+                        files.Sort((x, y) => y.LastWriteTimeUtc.CompareTo(x.LastWriteTimeUtc));
+                        foreach (var f in files) add(f.FullName);
+                    }
+                }
+                catch { }
+            }
+            return list;
+        }
+
+        public static string GetWallpaperPath()
+        {
+            var c = GetWallpaperCandidates();
+            return c.Count > 0 ? c[0] : null;
         }
 
         /// <summary>
@@ -2377,6 +2515,21 @@ namespace ModernFences
             miniFence.Child = miniGrid;
             previewStage.Child = miniFence;
             ((StackPanel)previewCard.Child).Children.Add(previewStage);
+
+            // Cam zemininin durumu her zaman yazılır: ekranı göremediğimiz
+            // için tek bir ayar ekranı görüntüsü sorunu anlatabilsin.
+            bool glassReady = App.BlurredWallpaper != null;
+            ((StackPanel)previewCard.Child).Children.Add(new TextBlock
+            {
+                Text = (glassReady ? "Cam zemini hazır — " : "Cam zemini KURULAMADI — ")
+                       + App.WallDiagnostics,
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 8, 2, 0),
+                Foreground = new SolidColorBrush(glassReady
+                    ? Color.FromArgb(0x7A, 0xFF, 0xFF, 0xFF)
+                    : Color.FromRgb(0xFB, 0xBF, 0x24))
+            });
             pageAppearance.Children.Add(previewCard);
 
             // Renk Paleti & Cam Tonu Kartı
