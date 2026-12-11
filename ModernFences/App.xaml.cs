@@ -77,6 +77,7 @@ namespace ModernFences
         public bool StartWithWindows = false;
         public int CurrentPage = 0;        // aktif masaüstü sayfası
         public bool DoubleClickHide = false; // masaüstüne çift tıkla gizle
+        public bool PinToDesktop = false;    // çitleri masaüstü penceresinin içine al
     }
 
     // =====================================================================
@@ -534,6 +535,23 @@ namespace ModernFences
                 };
                 menu.Items.Add(dbl);
 
+                // Deneysel: çitleri masaüstü penceresinin içine alır.
+                // "Masaüstünü göster" onları gizleyemez ve hiçbir pencerenin
+                // önüne çıkamazlar. Girdi/sürükle-bırak davranışı Windows
+                // sürümüne göre değişebildiği için varsayılan kapalı.
+                var pin = new Forms.ToolStripMenuItem("Masaüstüne sabitle (deneysel)")
+                {
+                    Checked = Config.PinToDesktop,
+                    CheckOnClick = true
+                };
+                pin.Click += (s, e) =>
+                {
+                    Config.PinToDesktop = pin.Checked;
+                    ApplyDesktopPinAll();
+                    SaveConfig();
+                };
+                menu.Items.Add(pin);
+
                 menu.Items.Add(new Forms.ToolStripSeparator());
                 menu.Items.Add("Çıkış").Click += (s, e) => ExitApp();
 
@@ -914,6 +932,10 @@ namespace ModernFences
                     {
                         cfg.DoubleClickHide = line.EndsWith("1");
                     }
+                    else if (line.StartsWith("PINTODESKTOP="))
+                    {
+                        cfg.PinToDesktop = line.EndsWith("1");
+                    }
                     else if (line.StartsWith("RULE|"))
                     {
                         var p = line.Split('|');
@@ -1021,6 +1043,7 @@ namespace ModernFences
                 sb.AppendLine("STARTWITHWINDOWS=" + (Config.StartWithWindows ? "1" : "0"));
                 sb.AppendLine("CURRENTPAGE=" + Config.CurrentPage);
                 sb.AppendLine("DBLCLICKHIDE=" + (Config.DoubleClickHide ? "1" : "0"));
+                sb.AppendLine("PINTODESKTOP=" + (Config.PinToDesktop ? "1" : "0"));
                 foreach (var f in Config.Fences)
                 {
                     sb.AppendLine(string.Join("|",
@@ -1126,6 +1149,7 @@ namespace ModernFences
                 };
                 _hotkeySource = new HwndSource(parms);
                 _hotkeySource.AddHook(HotkeyHook);
+                _taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
                 // Ctrl+Alt+H = tümünü gizle/göster,  Ctrl+Alt+F = öne getir (peek),  Ctrl+Alt+Space = hızlı arama
                 RegisterHotKey(_hotkeySource.Handle, HK_HIDE, MOD_CONTROL | MOD_ALT, 0x48);
                 RegisterHotKey(_hotkeySource.Handle, HK_PEEK, MOD_CONTROL | MOD_ALT, 0x46);
@@ -1136,6 +1160,11 @@ namespace ModernFences
 
         private IntPtr HotkeyHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (_taskbarCreated != 0 && (uint)msg == _taskbarCreated)
+            {
+                Dispatcher.BeginInvoke(new Action(RestoreAfterExplorerRestart),
+                    DispatcherPriority.Background);
+            }
             if (msg == WM_HOTKEY)
             {
                 int id = wParam.ToInt32();
@@ -1149,6 +1178,37 @@ namespace ModernFences
         public void ShowQuickSearch()
         {
             QuickSearchDialog.Show(this);
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessageW(string name);
+        private uint _taskbarCreated;
+
+        /// <summary>
+        /// Explorer çökerse masaüstü penceresi yeniden oluşur ve ona
+        /// sabitlenmiş çitler yok olur. Bu ileti geldiğinde eksik çitler
+        /// yeniden açılır, duranlar yeniden sabitlenir.
+        /// </summary>
+        private void RestoreAfterExplorerRestart()
+        {
+            try
+            {
+                foreach (var d in Config.Fences.ToArray())
+                {
+                    bool live = false;
+                    foreach (var w in _windows)
+                        if (ReferenceEquals(w.Data, d)) { live = true; break; }
+                    if (!live) OpenFence(d);
+                }
+                foreach (var w in _windows.ToArray()) w.ApplyDesktopPin();
+                ApplyPageVisibility();
+            }
+            catch (Exception ex) { LogError(ex); }
+        }
+
+        public void ApplyDesktopPinAll()
+        {
+            foreach (var w in _windows.ToArray()) w.ApplyDesktopPin();
         }
 
         public void ToggleHideAll()
@@ -1970,6 +2030,85 @@ namespace ModernFences
         }
 
         /// <summary>Pencereyi masaüstünün hemen üstüne yerleştirir.</summary>
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowW(string cls, string title);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg,
+            IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+        public static string PinDiagnostics = "(denenmedi)";
+
+        /// <summary>
+        /// Duvar kâğıdını çizen masaüstü penceresi (Progman). 0x052C iletisi
+        /// Explorer'a WorkerW katmanını oluşturtur; bu yapılmadan Progman
+        /// kimi Windows sürümlerinde çocuk pencere kabul etmiyor.
+        /// </summary>
+        public static IntPtr GetDesktopHost()
+        {
+            try
+            {
+                IntPtr progman = FindWindowW("Progman", null);
+                if (progman == IntPtr.Zero) return IntPtr.Zero;
+                IntPtr unused;
+                SendMessageTimeoutW(progman, 0x052C, IntPtr.Zero, IntPtr.Zero,
+                    0x0002 /* SMTO_ABORTIFHUNG */, 1000, out unused);
+                return progman;
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        /// <summary>
+        /// Pencereyi masaüstünün çocuğu yapar. Böylece çit masaüstünün bir
+        /// parçası olur: "Masaüstünü göster" onu gizleyemez ve hiçbir normal
+        /// pencerenin önüne geçemez. true dönerse sabitlendi.
+        /// </summary>
+        public static bool PinToDesktop(IntPtr hwnd)
+        {
+            try
+            {
+                IntPtr host = GetDesktopHost();
+                if (host == IntPtr.Zero) { PinDiagnostics = "Progman bulunamadı"; return false; }
+                if (GetParent(hwnd) == host) { PinDiagnostics = "zaten sabit"; return true; }
+                IntPtr prev = SetParent(hwnd, host);
+                bool ok = GetParent(hwnd) == host;
+                PinDiagnostics = ok ? "sabit (Progman)" : "SetParent başarısız";
+                return ok;
+            }
+            catch (Exception ex) { PinDiagnostics = "hata: " + ex.GetType().Name; return false; }
+        }
+
+        public static void UnpinFromDesktop(IntPtr hwnd)
+        {
+            try
+            {
+                if (GetParent(hwnd) == IntPtr.Zero) return;
+                SetParent(hwnd, IntPtr.Zero);
+                PinDiagnostics = "serbest";
+            }
+            catch { }
+        }
+
+        public static bool IsPinnedToDesktop(IntPtr hwnd)
+        {
+            try { return GetParent(hwnd) != IntPtr.Zero; }
+            catch { return false; }
+        }
+
+        /// <summary>Sabitlenmiş çiti masaüstü simgelerinin üstüne alır.</summary>
+        public static void BringToTopWithinParent(IntPtr hwnd)
+        {
+            try
+            {
+                SetWindowPos(hwnd, IntPtr.Zero /* HWND_TOP */, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            catch { }
+        }
+
         public static void PlaceAboveDesktop(IntPtr hwnd)
         {
             try

@@ -55,6 +55,10 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
 - 🖱️ **Öğe menüsü:** Aç · Konumunu Aç · Yeniden Adlandır · Masaüstüne Çıkar ·
   Diskten Sil
 - 💾 **Otomatik kayıt** — konum/boyut/başlık `config.txt`'ye (atomik + yedekli)
+- 📌 **Masaüstüne sabitle (deneysel)** — çitleri masaüstü penceresinin
+  çocuğu yapar: "Masaüstünü göster" onları gizleyemez ve hiçbir pencerenin
+  önüne çıkamazlar. Varsayılan kapalı; tepsi menüsünden veya çitin sağ tık
+  menüsünden açılır. Explorer yeniden başlarsa çitler kendiliğinden geri gelir
 - 🔒 **Tek örnek** — ikinci kopya açılmaz, ayarlar birbirini ezmez
 - 🩺 **Tanılama** — `⋯` menüsündeki "Tanılama…" cam, köşe ve bulanık zeminin
   durumunu tek ekranda gösterir; beklenmeyen hatalar

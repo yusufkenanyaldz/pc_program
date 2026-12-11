@@ -3,7 +3,7 @@
 ; Onkosul: depo kokunde "publish" klasoru (dotnet publish ciktisi)
 
 #define AppName    "Modern Fences"
-#define AppVersion "1.5.3"
+#define AppVersion "1.6.0"
 #define AppExe     "ModernFences.exe"
 #define AppPub     "Modern Fences"
 
