@@ -5,6 +5,12 @@ Bu depo, Windows için **Modern Fences** (WPF) masaüstü düzenleyicisini içer
 - Proje: [`ModernFences/`](ModernFences/) — kurulum, özellikler ve kullanım
   için [ModernFences/README.md](ModernFences/README.md) dosyasına bakın.
 
+## Hazır kurulum
+
+Windows x64 için hazır paket: **Releases** sayfasındaki
+`ModernFences-Setup-x64.exe` (veya son yapı için **Actions → Kurulum paketi**).
+Self-contained olduğu için ayrıca .NET kurmak gerekmez.
+
 ## Hızlı başlangıç
 
 ```bash

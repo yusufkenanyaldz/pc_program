@@ -148,9 +148,14 @@ namespace ModernFences
             if (Config.DoubleClickHide) InstallMouseHook();
             ApplyPageVisibility();
 
-            // Program başka bir klasöre taşınmışsa kayıt defterindeki
-            // "Windows ile başlat" yolu eskimiş olur; tazele.
-            if (Config.StartWithWindows) SetStartup(true);
+            // Kayıt defterindeki gerçekle eşitle: kurulum sihirbazı da bu
+            // anahtarı yazabiliyor; ayrıca program taşınmışsa yol eskimiştir.
+            if (IsStartupRegistered())
+            {
+                Config.StartWithWindows = true;
+                SetStartup(true);                 // yolu tazele
+            }
+            else if (Config.StartWithWindows) SetStartup(true);
 
             if (_configLoadFailed)
                 MessageBox.Show(
@@ -751,6 +756,19 @@ namespace ModernFences
         }
 
         // --- Windows ile başlat (kayıt defteri Run anahtarı) ---
+        public static bool IsStartupRegistered()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    return key != null && key.GetValue("ModernFences") != null;
+                }
+            }
+            catch { return false; }
+        }
+
         public void SetStartup(bool on)
         {
             try

@@ -48,6 +48,31 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
   — aç/kapat, ✕ pencereyi kaldır
 - **Saatin yanındaki tepsi simgesi** → uygulama geneli komutlar
 
+## Kurulum (hazır paket)
+
+Kod derlemek istemiyorsan hazır paketi indir:
+
+1. Deponun **Releases** sayfasından `ModernFences-Setup-x64.exe` dosyasını indir
+   (ya da son yapı için **Actions → Kurulum paketi → Artifacts**).
+2. Çalıştır. Yönetici yetkisi istemez, varsayılan olarak kullanıcı profiline kurar.
+3. Kurulum sırasında "Windows açılışında başlat" kutusunu işaretleyebilirsin.
+
+Paket **self-contained**'dir: ayrıca .NET kurmana gerek yok. Taşınabilir
+kullanım için `ModernFences-portable-win-x64.zip` dosyasını bir klasöre açıp
+`ModernFences.exe`'yi çalıştırman yeterli.
+
+> Kaldırma işlemi `%AppData%\ModernFences` altındaki **dosyalarını silmez**;
+> çitlerin içindeki her şey orada kalır.
+
+## Kendin derlemek
+
+Windows'ta, depo kökünde:
+
+```bat
+build.cmd           :: publish\ModernFences.exe üretir
+build.cmd setup     :: ayrıca kurulum sihirbazını derler (Inno Setup 6 gerekir)
+```
+
 ## Gereksinimler
 
 - **Windows** (Win10/11). Uygulama Windows'a özgü API'ler kullanır.
