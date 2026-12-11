@@ -40,6 +40,11 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
+                <!-- Renk tonu: bulanık duvar kâğıdının üstüne biner -->
+                <Border x:Name="TintLayer"
+                        Grid.RowSpan="3"
+                        IsHitTestVisible="False" />
+
                 <!-- Satır 0: Sekme şeridi (yalnız grup varsa görünür) -->
                 <StackPanel x:Name="TabStrip"
                             Grid.Row="0"

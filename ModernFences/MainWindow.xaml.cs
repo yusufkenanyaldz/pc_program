@@ -140,12 +140,28 @@ namespace ModernFences
                 if (_data.AutoHide && _contentVisible) { _autoHideTimer.Stop(); _autoHideTimer.Start(); }
             };
 
+            // Pencere kaydıkça camın gösterdiği duvar kâğıdı parçası da kaysın.
+            LocationChanged += (s, e) => ApplyWallpaper();
+            SizeChanged += (s, e) => ApplyWallpaper();
+            App.WallpaperRefreshed += OnWallpaperRefreshed;
+
             Loaded += (s, e) =>
             {
                 ApplyAppearance();
                 StartPortalWatcher();
             };
-            Closed += (s, e) => StopPortalWatcher();
+            Closed += (s, e) =>
+            {
+                App.WallpaperRefreshed -= OnWallpaperRefreshed;
+                StopPortalWatcher();
+            };
+        }
+
+        private void OnWallpaperRefreshed()
+        {
+            // Duvar kâğıdı değiştiğinde fırçanın kaynağı da değişmeli.
+            RootBorder.Background = null;
+            ApplyWallpaper();
         }
 
         // Peek: geçici olarak öne getir (App çağırır)
@@ -169,11 +185,11 @@ namespace ModernFences
         public void ApplyAppearance()
         {
             ApplyGlass();   // köşe tercihi değişmiş olabilir
+            ApplyWallpaper();
 
-            // Cam varsa bu yalnızca renk tonudur; yoksa pencerenin tek zemini.
-            byte alpha = _glass ? (byte)_data.A : (byte)255;
-            RootBorder.Background = new SolidColorBrush(
-                Color.FromArgb(alpha, (byte)_data.R, (byte)_data.G, (byte)_data.B));
+            // Zemin bulanık duvar kâğıdı; bu yalnızca onun üstündeki renk tonu.
+            TintLayer.Background = new SolidColorBrush(
+                Color.FromArgb((byte)_data.A, (byte)_data.R, (byte)_data.G, (byte)_data.B));
 
             // Kenarlık, pencereyi DWM'in kırptığı yarıçapla aynı olmalı.
             // Kullanıcının px değeri doğrudan kullanılırsa dışta köşeli,
@@ -334,11 +350,41 @@ namespace ModernFences
             _glassCorner = Native.ApplyGlass(hwnd, _data.Corner, out glass);
             _glass = glass;
 
-            // Cam ancak WPF arkasını boyamazsa görünür. Uygulanamadıysa
-            // saydam bırakmak pencereyi simsiyah gösterirdi: opak kal.
+            // Pencere opak kalır: cam görüntüsünü bulanık duvar kâğıdını
+            // kendimiz çizerek elde ediyoruz, DWM'e bırakmıyoruz.
             if (_hwndSource != null && _hwndSource.CompositionTarget != null)
-                _hwndSource.CompositionTarget.BackgroundColor =
-                    glass ? Colors.Transparent : Colors.Black;
+                _hwndSource.CompositionTarget.BackgroundColor = Colors.Black;
+        }
+
+        // Pencerenin zeminine, bulanık duvar kâğıdının tam o konuma denk
+        // gelen parçasını koyar. Bitmap dondurulmuş ve paylaşımlı; burada
+        // yalnızca Viewbox değişir, bu yüzden taşımada da ucuzdur.
+        private void ApplyWallpaper()
+        {
+            var img = App.BlurredWallpaper;
+            if (img == null)
+            {
+                RootBorder.Background = new SolidColorBrush(Color.FromRgb(0x10, 0x14, 0x1C));
+                return;
+            }
+
+            double k = App.WallScale;
+            var box = new Rect((Left - App.WallLeft) * k, (Top - App.WallTop) * k,
+                               Math.Max(1, ActualWidth * k), Math.Max(1, ActualHeight * k));
+
+            var brush = RootBorder.Background as ImageBrush;
+            if (brush == null || brush.ImageSource != img)
+            {
+                brush = new ImageBrush(img)
+                {
+                    Stretch = Stretch.Fill,
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                    Viewport = new Rect(0, 0, 1, 1)
+                };
+                RootBorder.Background = brush;
+            }
+            brush.Viewbox = box;
         }
 
         // Pencere z-sırasını değiştirmeye çalıştığında onu en ALTA zorla

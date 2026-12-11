@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -151,6 +152,18 @@ namespace ModernFences
             }
             catch (Exception ex) { LogError(ex); }
 
+            BuildWallpaper();
+            SystemEvents.UserPreferenceChanged += (s, ev) =>
+            {
+                if (ev.Category == UserPreferenceCategory.Desktop ||
+                    ev.Category == UserPreferenceCategory.General)
+                    Dispatcher.BeginInvoke(new Action(BuildWallpaper),
+                        System.Windows.Threading.DispatcherPriority.Background);
+            };
+            SystemEvents.DisplaySettingsChanged += (s, ev) =>
+                Dispatcher.BeginInvoke(new Action(BuildWallpaper),
+                    System.Windows.Threading.DispatcherPriority.Background);
+
             if (!_configLoadFailed) SaveConfig();
 
             // Cam/köşe sonucu tanılama için loga yazılır: ekranı göremediğimizde
@@ -208,6 +221,91 @@ namespace ModernFences
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + text + Environment.NewLine);
             }
             catch { }
+        }
+
+        // =================================================================
+        //  BUZLU CAM: duvar kâğıdının bulanık kopyası
+        // =================================================================
+        // Çitler HWND_BOTTOM'da durur; arkalarında pencere yoktur, yalnızca
+        // masaüstü vardır. DWM'in blur'ü arkadaki PENCERELERİ bulanıklaştırır,
+        // duvar kâğıdı o katmana dahil değildir — bu yüzden API başarı dönse
+        // bile ekranda hiçbir şey değişmiyordu. Gerçek Fences'in yaptığı gibi
+        // duvar kâğıdını bir kez bulanıklaştırıp her pencerenin zeminine
+        // kendi konumuna denk gelen parçayı koyuyoruz.
+
+        /// <summary>Bulanıklaştırılmış duvar kâğıdı (dondurulmuş, paylaşılır).</summary>
+        public static ImageSource BlurredWallpaper;
+
+        /// <summary>Bulanık kopyanın DIP başına piksel oranı.</summary>
+        public static double WallScale = 0.34;
+
+        /// <summary>Sanal ekranın sol-üst köşesi (DIP).</summary>
+        public static double WallLeft, WallTop;
+
+        /// <summary>Duvar kâğıdı yeniden kurulduğunda pencereler haber alır.</summary>
+        public static event Action WallpaperRefreshed;
+
+        public void BuildWallpaper()
+        {
+            try
+            {
+                double vw = SystemParameters.VirtualScreenWidth;
+                double vh = SystemParameters.VirtualScreenHeight;
+                WallLeft = SystemParameters.VirtualScreenLeft;
+                WallTop = SystemParameters.VirtualScreenTop;
+                if (vw < 1 || vh < 1) return;
+
+                int pw = (int)Math.Max(1, Math.Round(vw * WallScale));
+                int ph = (int)Math.Max(1, Math.Round(vh * WallScale));
+
+                BitmapImage src = null;
+                string path = Native.GetWallpaperPath();
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    src = new BitmapImage();
+                    src.BeginInit();
+                    src.UriSource = new Uri(path);
+                    src.CacheOption = BitmapCacheOption.OnLoad;
+                    // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
+                    src.DecodePixelWidth = pw;
+                    src.EndInit();
+                    src.Freeze();
+                }
+
+                var visual = new DrawingVisual();
+                using (var dc = visual.RenderOpen())
+                {
+                    dc.DrawRectangle(new SolidColorBrush(Native.GetDesktopColor()), null,
+                        new Rect(0, 0, pw, ph));
+                    if (src != null)
+                    {
+                        // Duvar kâğıdı biçimi (doldur/sığdır/döşe) burada
+                        // yaklaşık olarak "doldur" kabul edilir.
+                        double sx = pw / (double)src.PixelWidth;
+                        double sy = ph / (double)src.PixelHeight;
+                        double k = Math.Max(sx, sy);
+                        double dw = src.PixelWidth * k, dh = src.PixelHeight * k;
+                        dc.DrawImage(src, new Rect((pw - dw) / 2, (ph - dh) / 2, dw, dh));
+                    }
+                }
+                // Küçültülmüş kopyada küçük yarıçap, tam boyda büyük yarıçapla
+                // aynı görünür ve çok daha hızlıdır.
+                visual.Effect = new BlurEffect
+                {
+                    Radius = 14,
+                    KernelType = KernelType.Gaussian,
+                    RenderingBias = RenderingBias.Performance
+                };
+
+                var rtb = new RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
+                rtb.Render(visual);
+                rtb.Freeze();
+                BlurredWallpaper = rtb;
+
+                var h = WallpaperRefreshed;
+                if (h != null) h();
+            }
+            catch (Exception ex) { LogError(ex); }
         }
 
         public static void LogError(Exception ex)
@@ -1494,6 +1592,48 @@ namespace ModernFences
             catch { _lastAccentResult = -2; return false; }
         }
 
+        // --- Duvar kâğıdı yolu ve düz masaüstü rengi ---
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SystemParametersInfoW(uint action, uint param,
+            System.Text.StringBuilder buffer, uint winIni);
+
+        private const uint SPI_GETDESKWALLPAPER = 0x0073;
+
+        public static string GetWallpaperPath()
+        {
+            try
+            {
+                var sb = new System.Text.StringBuilder(520);
+                if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, (uint)sb.Capacity, sb, 0))
+                {
+                    string p = sb.ToString().Trim();
+                    if (p.Length > 0) return p;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>Duvar kâğıdı yoksa masaüstünün düz rengi.</summary>
+        public static Color GetDesktopColor()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Colors"))
+                {
+                    var v = k == null ? null : k.GetValue("Background") as string;
+                    if (!string.IsNullOrEmpty(v))
+                    {
+                        var p = v.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (p.Length == 3)
+                            return Color.FromRgb(byte.Parse(p[0]), byte.Parse(p[1]), byte.Parse(p[2]));
+                    }
+                }
+            }
+            catch { }
+            return Color.FromRgb(0x10, 0x14, 0x1C);
+        }
+
         // --- Kabuğu uyar: taşınan öğe masaüstünden hemen kalksın ---
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
@@ -1774,6 +1914,13 @@ namespace ModernFences
             Grid.SetRow(content, 1);
             grid.Children.Add(content);
 
+            // Cam tonu: bulanık duvar kâğıdının üstüne biner.
+            var tint = new Border { IsHitTestVisible = false };
+            var tb2 = Application.Current.TryFindResource("DialogGlassBackgroundBrush") as Brush;
+            tint.Background = tb2 ?? new SolidColorBrush(Color.FromArgb(0xD9, 0x12, 0x16, 0x1E));
+            Grid.SetRowSpan(tint, 2);
+            grid.Children.Insert(0, tint);
+
             root.Child = grid;
             w.Content = root;
 
@@ -1791,11 +1938,25 @@ namespace ModernFences
 
                     var src = HwndSource.FromHwnd(hwnd);
                     if (src != null && src.CompositionTarget != null)
-                        src.CompositionTarget.BackgroundColor = glass ? Colors.Transparent : Colors.Black;
+                        src.CompositionTarget.BackgroundColor = Colors.Black;
 
-                    // Cam yoksa yarı saydam zemin pencereyi okunmaz yapardı.
-                    if (!glass)
+                    // Zemin: çitlerle aynı bulanık duvar kâğıdı.
+                    var img = App.BlurredWallpaper;
+                    if (img == null)
+                    {
                         root.Background = new SolidColorBrush(Color.FromRgb(0x12, 0x16, 0x1E));
+                        return;
+                    }
+                    double k = App.WallScale;
+                    root.Background = new ImageBrush(img)
+                    {
+                        Stretch = Stretch.Fill,
+                        ViewboxUnits = BrushMappingMode.Absolute,
+                        ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                        Viewport = new Rect(0, 0, 1, 1),
+                        Viewbox = new Rect((w.Left - App.WallLeft) * k, (w.Top - App.WallTop) * k,
+                                           Math.Max(1, w.Width * k), Math.Max(1, w.Height * k))
+                    };
                 }
                 catch (Exception ex) { App.LogError(ex); }
             };
@@ -1876,7 +2037,7 @@ namespace ModernFences
 
             panel.Children.Add(Section("Şeffaflık"));
             var a = MakeSlider(0, 255, d.A);
-            panel.Children.Add(Row("Koyuluk (0=şeffaf)", a));
+            panel.Children.Add(Row("Cam tonu (0=berrak, 255=opak)", a));
 
             panel.Children.Add(Section("Boyut"));
             var ws = MakeSlider(180, 1600, d.Width);
