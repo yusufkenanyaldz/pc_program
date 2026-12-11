@@ -23,7 +23,7 @@ namespace ModernFences
         // Kartların görünümünü etkileyen ayarların son hâli; değişmedikçe
         // ikonlar diskten yeniden okunmaz (ayar penceresi akıcı kalsın).
         private string _itemsSignature;
-        private const double HeaderHeight = 40;
+        private const double HeaderHeight = 48;
         private const double TabStripHeight = 26;
 
         // öğe sürükle-bırak (yeniden dizme)
@@ -804,15 +804,15 @@ namespace ModernFences
             e.Handled = true;
         }
 
+        // Düğmeler her zaman görünür (tasarımdaki gibi); fare başlığa gelince
+        // tam opaklığa çıkar, çekilince soluklaşır. Tıklanabilirlik hiç kapanmaz.
         private void Header_HoverIn(object sender, MouseEventArgs e)
         {
-            HeaderButtons.IsHitTestVisible = true;
             BeginStoryboardOn("HeaderButtonsShowStoryboard", HeaderButtons);
         }
 
         private void Header_HoverOut(object sender, MouseEventArgs e)
         {
-            HeaderButtons.IsHitTestVisible = false;
             BeginStoryboardOn("HeaderButtonsHideStoryboard", HeaderButtons);
         }
 
@@ -837,6 +837,8 @@ namespace ModernFences
         }
 
         private void Yeni_Click(object sender, RoutedEventArgs e) => _app.NewFence();
+
+        private void Ayarlar_Click(object sender, RoutedEventArgs e) => OpenSettings();
 
         private void Collapse_Click(object sender, RoutedEventArgs e) => ToggleCollapse();
 

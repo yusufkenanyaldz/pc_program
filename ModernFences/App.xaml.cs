@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -141,7 +142,24 @@ namespace ModernFences
                 OpenFence(d);
 
             // Ayar dosyası okunamadıysa üzerine yazma; kullanıcı düzeltebilsin.
+            // Metin gölgesi hiç değişmiyor: dondurulunca WPF onu paylaşabilir
+            // ve her etiket için yeniden işlemez.
+            try
+            {
+                var shadow = TryFindResource("TextReadabilityShadow") as Freezable;
+                if (shadow != null && shadow.CanFreeze && !shadow.IsFrozen) shadow.Freeze();
+            }
+            catch (Exception ex) { LogError(ex); }
+
             if (!_configLoadFailed) SaveConfig();
+
+            // Cam/köşe sonucu tanılama için loga yazılır: ekranı göremediğimizde
+            // hangi çağrının ne döndürdüğü buradan anlaşılır.
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { LogLine("GÖRÜNÜM: " + Native.GlassDiagnostics); }
+                catch { }
+            }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             SetupHotkeys();
             StartDesktopWatcher();
             SetupTray();
@@ -176,6 +194,18 @@ namespace ModernFences
                     "Beklenmeyen bir hata oluştu, ayrıntısı kaydedildi:\n" + LogPath +
                     "\n\n" + e.Exception.Message,
                     "Modern Fences", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch { }
+        }
+
+        /// <summary>Tanılama satırı: hata.log'a tarihle yazar.</summary>
+        public static void LogLine(string text)
+        {
+            try
+            {
+                Directory.CreateDirectory(BaseDir);
+                File.AppendAllText(LogPath,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + text + Environment.NewLine);
             }
             catch { }
         }
@@ -1306,6 +1336,7 @@ namespace ModernFences
 
         private const int WCA_ACCENT_POLICY = 19;
         private const int ACCENT_ENABLE_BLURBEHIND = 3;
+        private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
 
         // --- DWM: Windows 11 akrilik arka plan + gerçek yuvarlak köşe ---
         [DllImport("dwmapi.dll")]
@@ -1380,15 +1411,23 @@ namespace ModernFences
         /// uydurulmalı, yoksa dışta köşeli bir dikdörtgen, içte ikinci bir
         /// yuvarlak köşe görünür. 0 = cam uygulanamadı (opak çizilmeli).
         /// </summary>
+        /// <summary>Son cam denemesinin ayrıntısı; hata.log'a yazılır.</summary>
+        public static string GlassDiagnostics = "(henüz uygulanmadı)";
+
         public static int ApplyGlass(IntPtr hwnd, int cornerPx, out bool glass)
         {
-            glass = false;
             TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
 
-            // Arka plan: Win11 22H2+ akrilik, 21H2 mica, öncesi klasik blur.
-            if (IsWin11_22H2) glass = TrySetDwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW);
-            else if (IsWin11) glass = TrySetDwm(hwnd, DWMWA_MICA_EFFECT, 1);
-            if (!glass) glass = EnableLegacyBlur(hwnd);
+            // Buzlu cam: AccentPolicy. DWM'in Mica/Akrilik arka planı (
+            // DWMWA_SYSTEMBACKDROP_TYPE) en alta sabitlenmiş, WS_EX_TOOLWINDOW
+            // bir pencerede çizilmiyor; bu yol hem Windows 10'da hem 11'de çalışır.
+            int accentUsed = IsWin11 ? ACCENT_ENABLE_ACRYLICBLURBEHIND : ACCENT_ENABLE_BLURBEHIND;
+            glass = EnableAccentBlur(hwnd, accentUsed);
+            if (!glass && accentUsed != ACCENT_ENABLE_BLURBEHIND)
+            {
+                accentUsed = ACCENT_ENABLE_BLURBEHIND;
+                glass = EnableAccentBlur(hwnd, accentUsed);
+            }
 
             if (glass)
             {
@@ -1403,23 +1442,41 @@ namespace ModernFences
 
             // Köşeler: DWM yalnızca üç durum sunar, ama kırpması kenar
             // yumuşatmalı. Kullanıcının px değeri bu üçüne eşlenir.
-            if (!IsWin11) return 0;
-            int pref = cornerPx <= 0 ? DWMWCP_DONOTROUND
+            int radius = 0;
+            int pref = 0;
+            if (IsWin11)
+            {
+                pref = cornerPx <= 0 ? DWMWCP_DONOTROUND
                      : (cornerPx <= 6 ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND);
-            if (!TrySetDwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, pref)) return 0;
-            return pref == DWMWCP_ROUND ? 8 : (pref == DWMWCP_ROUNDSMALL ? 4 : 0);
+                if (TrySetDwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, pref))
+                    radius = pref == DWMWCP_ROUND ? 8 : (pref == DWMWCP_ROUNDSMALL ? 4 : 0);
+                else pref = -1;
+            }
+
+            GlassDiagnostics = "OS build=" + OsBuild
+                + ", accentState=" + accentUsed
+                + ", lastAccentResult=" + _lastAccentResult
+                + ", glass=" + glass
+                + ", cornerPref=" + pref
+                + ", cornerRadius=" + radius;
+            return radius;
         }
 
-        // Windows 10 yedeği. GradientColor saydam bırakılır: rengi/şeffaflığı
-        // kullanıcının ayarı (WPF kenarlığı) belirlesin, bu katman yalnız bulanıklaştırsın.
-        private static bool EnableLegacyBlur(IntPtr hwnd)
+        private static int _lastAccentResult = -1;
+
+        // DİKKAT: SetWindowCompositionAttribute BAŞARIDA SIFIRDAN FARKLI (BOOL TRUE)
+        // döner. Önceki sürümde sıfır başarı sayıldığı için blur gerçekte
+        // uygulandığı hâlde "olmadı" diye okunuyor ve pencere opak yedeğe düşüyordu.
+        // GradientColor'ın alfası sıfır olursa akrilik bazı yapılarda siyah
+        // boyuyor; 0x01 bırakılır, rengi kullanıcının ayarı (WPF kenarlığı) verir.
+        private static bool EnableAccentBlur(IntPtr hwnd, int accentState)
         {
             try
             {
                 var accent = new AccentPolicy
                 {
-                    AccentState = ACCENT_ENABLE_BLURBEHIND,
-                    GradientColor = 0
+                    AccentState = accentState,
+                    GradientColor = unchecked((int)0x01000000)
                 };
                 int size = Marshal.SizeOf(accent);
                 IntPtr ptr = Marshal.AllocHGlobal(size);
@@ -1430,11 +1487,11 @@ namespace ModernFences
                     SizeOfData = size,
                     Data = ptr
                 };
-                int rc = SetWindowCompositionAttribute(hwnd, ref data);
+                _lastAccentResult = SetWindowCompositionAttribute(hwnd, ref data);
                 Marshal.FreeHGlobal(ptr);
-                return rc == 0;
+                return _lastAccentResult != 0;
             }
-            catch { return false; }
+            catch { _lastAccentResult = -2; return false; }
         }
 
         // --- Kabuğu uyar: taşınan öğe masaüstünden hemen kalksın ---
@@ -1643,6 +1700,109 @@ namespace ModernFences
     }
 
     // =====================================================================
+    //  DİYALOG KABUĞU — çit pencereleriyle aynı cam kurulumu
+    // =====================================================================
+    internal static class DialogChrome
+    {
+        /// <summary>
+        /// Diyaloğu sistem çerçevesinden çıkarıp koyu cam bir kabuğa alır.
+        /// Ana penceredeki çalışan yolu kullanır: katmanlı pencere
+        /// (AllowsTransparency="True") DWM blur'ü engellediği için KAPALI kalır.
+        /// </summary>
+        public static void Apply(Window w, string title, UIElement content)
+        {
+            w.WindowStyle = WindowStyle.None;
+            w.AllowsTransparency = false;
+            w.Background = Brushes.Transparent;
+            w.ResizeMode = ResizeMode.NoResize;
+            w.ShowInTaskbar = false;
+
+            // Koyu denetim stilleri yalnızca bu pencereye bağlanır: anahtarsız
+            // oldukları için uygulama çapında birleştirilselerdi çitlerin
+            // içindeki denetimleri de ele geçirirlerdi.
+            try
+            {
+                w.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("/ModernFences;component/DialogDark.xaml", UriKind.Relative)
+                });
+            }
+            catch (Exception ex) { App.LogError(ex); }
+
+            var root = new Border();
+            var bs = Application.Current.TryFindResource("FenceDialogBorderStyle") as Style;
+            if (bs != null) root.Style = bs;
+
+            var grid = new Grid();
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var header = new Grid { Height = 42, Background = Brushes.Transparent };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ChangedButton == MouseButton.Left) { try { w.DragMove(); } catch { } }
+            };
+
+            var caption = new TextBlock { Text = title };
+            var ts = w.TryFindResource("DlgTitleStyle") as Style;
+            if (ts != null) caption.Style = ts;
+            else { caption.Foreground = Brushes.White; caption.Margin = new Thickness(14, 0, 8, 0); }
+            Grid.SetColumn(caption, 0);
+            header.Children.Add(caption);
+
+            var closeBtn = new Button
+            {
+                Content = "✕",
+                Width = 30,
+                Height = 26,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Padding = new Thickness(0),
+                ToolTip = "Kapat"
+            };
+            var cs = Application.Current.TryFindResource("FenceCloseButtonStyle") as Style;
+            if (cs != null) closeBtn.Style = cs;
+            closeBtn.Click += (s, e) => w.Close();
+            Grid.SetColumn(closeBtn, 1);
+            header.Children.Add(closeBtn);
+
+            Grid.SetRow(header, 0);
+            grid.Children.Add(header);
+
+            Grid.SetRow(content, 1);
+            grid.Children.Add(content);
+
+            root.Child = grid;
+            w.Content = root;
+
+            // Sistem kapatma düğmesi yok: Esc her zaman kapatabilsin.
+            w.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) w.Close(); };
+
+            w.SourceInitialized += (s, e) =>
+            {
+                try
+                {
+                    IntPtr hwnd = new WindowInteropHelper(w).Handle;
+                    bool glass;
+                    int radius = Native.ApplyGlass(hwnd, 12, out glass);
+                    root.CornerRadius = new CornerRadius(radius);
+
+                    var src = HwndSource.FromHwnd(hwnd);
+                    if (src != null && src.CompositionTarget != null)
+                        src.CompositionTarget.BackgroundColor = glass ? Colors.Transparent : Colors.Black;
+
+                    // Cam yoksa yarı saydam zemin pencereyi okunmaz yapardı.
+                    if (!glass)
+                        root.Background = new SolidColorBrush(Color.FromRgb(0x12, 0x16, 0x1E));
+                }
+                catch (Exception ex) { App.LogError(ex); }
+            };
+        }
+    }
+
+    // =====================================================================
     //  BASİT METİN GİRİŞ DİYALOĞU
     // =====================================================================
     internal static class PromptDialog
@@ -1675,7 +1835,7 @@ namespace ModernFences
             btns.Children.Add(ok);
             btns.Children.Add(cancel);
             panel.Children.Add(btns);
-            w.Content = panel;
+            DialogChrome.Apply(w, w.Title, panel);
 
             string result = null;
             ok.Click += (s, e) => { result = tb.Text; w.DialogResult = true; };
@@ -1811,7 +1971,7 @@ namespace ModernFences
             };
             panel.Children.Add(close);
 
-            w.Content = new ScrollViewer { Content = panel };
+            DialogChrome.Apply(w, w.Title, new ScrollViewer { Content = panel });
             update();      // ilk uygulama + örnek renk
             w.ShowDialog();
         }
@@ -1977,7 +2137,7 @@ namespace ModernFences
             };
             panel.Children.Add(close);
 
-            w.Content = panel;
+            DialogChrome.Apply(w, w.Title, panel);
             w.ShowDialog();
         }
     }
@@ -2059,7 +2219,7 @@ namespace ModernFences
             };
             panel.Children.Add(close);
 
-            w.Content = panel;
+            DialogChrome.Apply(w, w.Title, panel);
             w.ShowDialog();
         }
 
