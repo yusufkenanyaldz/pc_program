@@ -164,6 +164,18 @@ namespace ModernFences
             ApplyWallpaper();
         }
 
+        /// <summary>Pencereyi masaüstünün hemen üstüne geri koyar (App çağırır).</summary>
+        public void NudgeZOrder()
+        {
+            if (_peek) return;
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero) Native.PlaceAboveDesktop(hwnd);
+            }
+            catch (Exception ex) { App.LogError(ex); }
+        }
+
         // Peek: geçici olarak öne getir (App çağırır)
         public void Peek(bool on)
         {
@@ -391,6 +403,8 @@ namespace ModernFences
         // (diğer programların üstüne çıkmasın, masaüstünde kalsın).
         private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
         private const int WM_WINDOWPOSCHANGING = 0x0046;
+        private const int WM_SETTINGCHANGE = 0x001A;
+        private const int SPI_SETDESKWALLPAPER = 0x0014;
         private const int SWP_NOZORDER = 0x0004;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -407,9 +421,18 @@ namespace ModernFences
             if (msg == WM_WINDOWPOSCHANGING && !_peek)
             {
                 var wp = (WINDOWPOS)Marshal.PtrToStructure(lParam, typeof(WINDOWPOS));
-                wp.hwndInsertAfter = HWND_BOTTOM;
+                // "En alt" yerine "masaüstünün hemen üstü": en altta durunca
+                // masaüstüne dönüldüğünde Explorer'ın öne aldığı WorkerW
+                // pencerenin önüne geçiyor ve çit kayboluyordu.
+                IntPtr desk = Native.GetTopDesktopWindow();
+                wp.hwndInsertAfter = desk != IntPtr.Zero ? desk : HWND_BOTTOM;
                 wp.flags &= ~SWP_NOZORDER;
                 Marshal.StructureToPtr(wp, lParam, false);
+            }
+            else if (msg == WM_SETTINGCHANGE && wParam.ToInt64() == SPI_SETDESKWALLPAPER)
+            {
+                // Duvar kâğıdı değişti: dosya gerçekten yazılana kadar bekle.
+                _app.ScheduleWallpaperRebuild();
             }
             return IntPtr.Zero;
         }

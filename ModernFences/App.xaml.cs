@@ -95,6 +95,7 @@ namespace ModernFences
         private readonly List<MainWindow> _windows = new List<MainWindow>();
         private DispatcherTimer _saveTimer;
         private DispatcherTimer _peekTimer;
+        private DispatcherTimer _zWatch;
         private bool _allHidden;
         private Forms.NotifyIcon _tray;
 
@@ -157,12 +158,23 @@ namespace ModernFences
             {
                 if (ev.Category == UserPreferenceCategory.Desktop ||
                     ev.Category == UserPreferenceCategory.General)
-                    Dispatcher.BeginInvoke(new Action(BuildWallpaper),
-                        System.Windows.Threading.DispatcherPriority.Background);
+                    Dispatcher.BeginInvoke(new Action(ScheduleWallpaperRebuild));
             };
+            // Çözünürlük değişince boyut değişir: beklemeden yeniden kur.
             SystemEvents.DisplaySettingsChanged += (s, ev) =>
                 Dispatcher.BeginInvoke(new Action(BuildWallpaper),
                     System.Windows.Threading.DispatcherPriority.Background);
+
+            // Masaüstüne dönüldüğünde Explorer WorkerW'yi öne alıyor ve
+            // çitler onun arkasında kalıyordu. Masaüstü öne geldiğinde
+            // pencereleri masaüstünün hemen üstüne geri koy.
+            _zWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            _zWatch.Tick += (s, ev) =>
+            {
+                if (!Native.IsDesktopForeground()) return;
+                foreach (var w in _windows) w.NudgeZOrder();
+            };
+            _zWatch.Start();
 
             if (!_configLoadFailed) SaveConfig();
 
@@ -245,10 +257,44 @@ namespace ModernFences
         /// <summary>Duvar kâğıdı yeniden kurulduğunda pencereler haber alır.</summary>
         public static event Action WallpaperRefreshed;
 
+        private string _wallSignature;
+        private DispatcherTimer _wallRetry;
+        private int _wallTries;
+
+        /// <summary>
+        /// Duvar kâğıdı değişimini bekler. Windows yeni duvar kâğıdını arka
+        /// planda yeniden kodladığı için olay geldiği anda dosya HÂLÂ ESKİDİR;
+        /// tek seferlik okuma eski görüntüyü yakalayıp öyle bırakıyordu.
+        /// Burada dosya gerçekten değişene kadar (en çok ~12 sn) bakılır.
+        /// </summary>
+        public void ScheduleWallpaperRebuild()
+        {
+            _wallTries = 0;
+            if (_wallRetry == null)
+            {
+                _wallRetry = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+                _wallRetry.Tick += (s, e) =>
+                {
+                    _wallTries++;
+                    string sig = Native.GetWallpaperSignature();
+                    if (sig != _wallSignature)
+                    {
+                        _wallRetry.Stop();
+                        BuildWallpaper();
+                        return;
+                    }
+                    if (_wallTries >= 30) _wallRetry.Stop();
+                };
+            }
+            _wallRetry.Stop();
+            _wallRetry.Start();
+        }
+
         public void BuildWallpaper()
         {
             try
             {
+                _wallSignature = Native.GetWallpaperSignature();
                 double vw = SystemParameters.VirtualScreenWidth;
                 double vh = SystemParameters.VirtualScreenHeight;
                 WallLeft = SystemParameters.VirtualScreenLeft;
@@ -262,13 +308,23 @@ namespace ModernFences
                 string path = Native.GetWallpaperPath();
                 if (!string.IsNullOrEmpty(path) && File.Exists(path))
                 {
-                    src = new BitmapImage();
-                    src.BeginInit();
-                    src.UriSource = new Uri(path);
-                    src.CacheOption = BitmapCacheOption.OnLoad;
-                    // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
-                    src.DecodePixelWidth = pw;
-                    src.EndInit();
+                    // UriSource KULLANILMAZ: Windows duvar kâğıdını hep aynı
+                    // TranscodedWallpaper yoluna yazdığı için WPF'in URI
+                    // önbelleği eski görüntüyü geri verirdi. Akıştan okumak
+                    // önbelleği tamamen atlar; FileShare.ReadWrite de Windows'un
+                    // dosyayı yeniden yazmasını engellemez.
+                    using (var fs = new FileStream(path, FileMode.Open,
+                               FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        src = new BitmapImage();
+                        src.BeginInit();
+                        src.StreamSource = fs;
+                        src.CacheOption = BitmapCacheOption.OnLoad;
+                        src.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+                        // Tam çözünürlükte yüklemeye gerek yok: zaten bulanıklaşacak.
+                        src.DecodePixelWidth = pw;
+                        src.EndInit();
+                    }
                     src.Freeze();
                 }
 
@@ -1612,6 +1668,107 @@ namespace ModernFences
             }
             catch { }
             return null;
+        }
+
+        /// <summary>
+        /// Duvar kâğıdının kimliği: yol + son yazma zamanı + boyut.
+        /// Windows duvar kâğıdını TranscodedWallpaper dosyasına yeniden
+        /// kodlar, yani YOL AYNI KALIR; değişimi yalnızca dosyanın kendisi
+        /// ele verir. Bu yüzden karşılaştırma yola değil imzaya bakar.
+        /// </summary>
+        public static string GetWallpaperSignature()
+        {
+            string path = GetWallpaperPath();
+            if (string.IsNullOrEmpty(path)) return "(yok)";
+            try
+            {
+                var fi = new FileInfo(path);
+                if (!fi.Exists) return path;
+                return path + "|" + fi.LastWriteTimeUtc.Ticks + "|" + fi.Length;
+            }
+            catch { return path; }
+        }
+
+        // --- Masaüstü katmanının z-sırası ---
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetTopWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder cls, int max);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        private const uint GW_HWNDNEXT = 2;
+
+        private static IntPtr _deskCache;
+        private static DateTime _deskCacheAt;
+
+        private static bool IsDesktopClass(string c)
+        {
+            return c == "WorkerW" || c == "Progman";
+        }
+
+        /// <summary>
+        /// Z-sırasında en üstteki masaüstü penceresi (Progman / WorkerW).
+        /// Çitleri "en alta" değil "masaüstünün hemen üstüne" koymak gerekir:
+        /// Explorer masaüstüne dönüldüğünde WorkerW'yi öne aldığı için en
+        /// alttaki pencereler onun ARKASINDA kalıp kayboluyordu.
+        /// </summary>
+        public static IntPtr GetTopDesktopWindow()
+        {
+            // Sürükleme sırasında WM_WINDOWPOSCHANGING çok sık gelir;
+            // pencere listesini her seferinde taramamak için kısa süre saklanır.
+            if (_deskCache != IntPtr.Zero && (DateTime.UtcNow - _deskCacheAt).TotalMilliseconds < 500)
+                return _deskCache;
+            try
+            {
+                var sb = new System.Text.StringBuilder(64);
+                IntPtr h = GetTopWindow(IntPtr.Zero);
+                int guard = 0;
+                while (h != IntPtr.Zero && guard++ < 3000)
+                {
+                    sb.Length = 0;
+                    GetClassName(h, sb, sb.Capacity);
+                    if (IsDesktopClass(sb.ToString()))
+                    {
+                        _deskCache = h;
+                        _deskCacheAt = DateTime.UtcNow;
+                        return h;
+                    }
+                    h = GetWindow(h, GW_HWNDNEXT);
+                }
+            }
+            catch { }
+            return IntPtr.Zero;
+        }
+
+        /// <summary>Kullanıcı şu an masaüstünde mi?</summary>
+        public static bool IsDesktopForeground()
+        {
+            try
+            {
+                var sb = new System.Text.StringBuilder(64);
+                GetClassName(GetForegroundWindow(), sb, sb.Capacity);
+                return IsDesktopClass(sb.ToString());
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Pencereyi masaüstünün hemen üstüne yerleştirir.</summary>
+        public static void PlaceAboveDesktop(IntPtr hwnd)
+        {
+            try
+            {
+                IntPtr desk = GetTopDesktopWindow();
+                if (desk == IntPtr.Zero || desk == hwnd) return;
+                SetWindowPos(hwnd, desk, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            catch { }
         }
 
         /// <summary>Duvar kâğıdı yoksa masaüstünün düz rengi.</summary>
