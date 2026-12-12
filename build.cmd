@@ -13,8 +13,17 @@ if /i not "%~1"=="setup" goto atla
 echo [2/2] Kurulum sihirbazi derleniyor...
 set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" goto yokinno
-"%ISCC%" installer\ModernFences.iss
+
+rem OneDrive kilitleme hatasini (EndUpdateResource 110) onlemek icin gecici klasore derleyip kopyalar
+set "TMP_OUT=%TEMP%\ModernFences-Setup-Out"
+if not exist "%TMP_OUT%" mkdir "%TMP_OUT%"
+"%ISCC%" /O"%TMP_OUT%" installer\ModernFences.iss
+if errorlevel 1 goto hata
+
+if not exist "installer\Output" mkdir "installer\Output"
+copy /Y "%TMP_OUT%\ModernFences-Setup-x64.exe" "installer\Output\ModernFences-Setup-x64.exe" >nul
 if errorlevel 1 goto hata
 echo Kurulum dosyasi: installer\Output\ModernFences-Setup-x64.exe
 goto bitti

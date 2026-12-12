@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows7.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>disable</Nullable>
@@ -17,9 +17,9 @@
     <Product>Modern Fences</Product>
     <AssemblyTitle>Modern Fences</AssemblyTitle>
     <Description>Buzlu cam efektli, çok pencereli masaüstü düzenleyici</Description>
-    <Version>1.6.1</Version>
-    <FileVersion>1.6.1.0</FileVersion>
-    <AssemblyVersion>1.6.1.0</AssemblyVersion>
+    <Version>2.0.3</Version>
+    <FileVersion>2.0.3.0</FileVersion>
+    <AssemblyVersion>2.0.3.0</AssemblyVersion>
     <NeutralLanguage>tr-TR</NeutralLanguage>
   </PropertyGroup>
 

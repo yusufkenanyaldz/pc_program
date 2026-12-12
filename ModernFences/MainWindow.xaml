@@ -36,24 +36,23 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="48" />
+                    <RowDefinition Height="52" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <!-- Bulanık duvar kâğıdı: iki katman, aralarında yumuşak geçiş.
-                     Duvar kâğıdı değişince yenisi WallLayerNext'e çizilip
-                     görünür hale getirilir, sonra alta kopyalanır. -->
+                <!-- Bulanık duvar kâğıdı: iki katman, aralarında yumuşak geçiş. -->
                 <Border x:Name="WallLayer"
-                        Grid.RowSpan="3"
+                        Grid.RowSpan="4"
                         IsHitTestVisible="False" />
                 <Border x:Name="WallLayerNext"
-                        Grid.RowSpan="3"
+                        Grid.RowSpan="4"
                         Opacity="0"
                         IsHitTestVisible="False" />
 
                 <!-- Renk tonu: bulanık duvar kâğıdının üstüne biner -->
                 <Border x:Name="TintLayer"
-                        Grid.RowSpan="3"
+                        Grid.RowSpan="4"
                         IsHitTestVisible="False" />
 
                 <!-- Satır 0: Sekme şeridi (yalnız grup varsa görünür) -->
@@ -67,7 +66,7 @@
                 <!-- Satır 1: Başlık çubuğu -->
                 <Grid x:Name="HeaderBar"
                       Grid.Row="1"
-                      Height="48"
+                      Height="52"
                       Background="Transparent"
                       MouseLeftButtonDown="Header_MouseDown"
                       MouseRightButtonUp="Header_RightClick">
@@ -76,23 +75,47 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- Başlık yazısı (çubukta başka hiçbir şey yok;
-                         bütün komutlar başlığa sağ tıklayınca açılan menüde) -->
-                    <TextBlock x:Name="BaslikYazi"
-                               Grid.Column="0"
-                               Margin="14,0,8,0"
+                    <!-- Başlık simgesi (vektör) + başlık yazısı -->
+                    <DockPanel Grid.Column="0"
                                VerticalAlignment="Center"
-                               HorizontalAlignment="Left"
-                               Foreground="{StaticResource TextPrimaryBrush}"
-                               FontSize="17"
-                               FontWeight="SemiBold"
-                               TextTrimming="CharacterEllipsis"
-                               Effect="{StaticResource TextReadabilityShadow}" />
+                               LastChildFill="True">
+                        <Border x:Name="FenceIconBox"
+                                DockPanel.Dock="Left"
+                                Width="28"
+                                Height="28"
+                                Margin="12,0,9,0"
+                                CornerRadius="7"
+                                Background="#2638BDF8"
+                                BorderBrush="#4038BDF8"
+                                BorderThickness="1"
+                                VerticalAlignment="Center"
+                                IsHitTestVisible="False">
+                            <Viewbox Width="17" Height="17" Stretch="Uniform">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="FenceIconPath"
+                                          Stroke="#38BDF8"
+                                          StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round"
+                                          StrokeLineJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock x:Name="BaslikYazi"
+                                   Margin="0,0,8,0"
+                                   VerticalAlignment="Center"
+                                   HorizontalAlignment="Left"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="17"
+                                   FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
+                                   Effect="{StaticResource TextReadabilityShadow}" />
+                    </DockPanel>
 
-                    <!-- Öğe sayısı rozeti (daraltılmışken elektrik mavisi vurgu alır) -->
+                    <!-- Öğe sayısı rozeti (daraltılmışken vurgulu görünür) -->
                     <Border x:Name="ItemCountBadge"
                             Grid.Column="1"
-                            Margin="0,0,6,0"
+                            Margin="0,0,12,0"
                             Padding="7,2"
                             MinWidth="22"
                             CornerRadius="10"
@@ -105,13 +128,11 @@
                         <TextBlock x:Name="ItemCountText"
                                    Text="0"
                                    Foreground="{StaticResource TextSecondaryBrush}"
-                                   FontSize="11"
+                                   FontSize="12"
                                    FontWeight="SemiBold"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center" />
                     </Border>
-
-
 
                     <!-- Başlık altı ince ayırıcı -->
                     <Border Grid.ColumnSpan="2"
@@ -122,9 +143,160 @@
                             IsHitTestVisible="False" />
                 </Grid>
 
-                <!-- Satır 2: İçerik alanı -->
+                <!-- Satır 2: Portal Gezinme Çubuğu (Breadcrumb) + Hızlı Filtre Çubuğu -->
+                <StackPanel Grid.Row="2">
+                    <Border x:Name="PortalBreadcrumbBar"
+                            Margin="10,8,10,0"
+                            Padding="8,6"
+                            CornerRadius="8"
+                            Background="#660A0E17"
+                            BorderBrush="#4038BDF8"
+                            BorderThickness="1"
+                            Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="PortalBackBtn"
+                                    Grid.Column="0"
+                                    Width="26" Height="26"
+                                    Margin="0,0,6,0"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Cursor="Hand"
+                                    ToolTip="Üst klasöre dön"
+                                    Click="PortalBack_Click">
+                                <Viewbox Width="15" Height="15">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 15,6 L 9,12 L 15,18"
+                                              Stroke="#38BDF8" StrokeThickness="2.2"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <ScrollViewer Grid.Column="1"
+                                          HorizontalScrollBarVisibility="Hidden"
+                                          VerticalScrollBarVisibility="Disabled"
+                                          VerticalAlignment="Center">
+                                <StackPanel x:Name="PortalBreadcrumbPanel"
+                                            Orientation="Horizontal"
+                                            VerticalAlignment="Center" />
+                            </ScrollViewer>
+                            <Button x:Name="PortalTrackBtn"
+                                    Grid.Column="2"
+                                    Width="26" Height="26"
+                                    Margin="6,0,3,0"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Cursor="Hand"
+                                    ToolTip="Bu klasörü Tutanak Takibe ekle"
+                                    Click="PortalTrack_Click">
+                                <Viewbox Width="15" Height="15">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 6,3.5 L 14,3.5 L 18.5,8 L 18.5,20.5 L 6,20.5 Z M 12,11 L 12,17 M 9,14 L 15,14"
+                                              Stroke="#38BDF8" StrokeThickness="1.9"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <Button x:Name="PortalExplorerBtn"
+                                    Grid.Column="3"
+                                    Width="26" Height="26"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Cursor="Hand"
+                                    ToolTip="Bu klasörü Windows Gezgininde aç"
+                                    Click="PortalExplorer_Click">
+                                <Viewbox Width="15" Height="15">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 14,4 L 20,4 L 20,10 M 10,14 L 20,4 M 18,14 L 18,20 L 4,20 L 4,6 L 10,6"
+                                              Stroke="#CBD5E1" StrokeThickness="1.8"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                <Border x:Name="FilterBar"
+                        Margin="10,8,10,2"
+                        Padding="10,7"
+                        CornerRadius="8"
+                        Background="#660A0E17"
+                        BorderBrush="#36FFFFFF"
+                        BorderThickness="1"
+                        Visibility="Collapsed">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="22" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Path Grid.Column="0"
+                                  Data="M 5,1 A 4,4 0 1 0 5.01,1 Z M 8,8 L 10.5,10.5"
+                                  Width="14" Height="14"
+                                  Stretch="Uniform"
+                                  Stroke="{StaticResource TextSecondaryBrush}"
+                                  StrokeThickness="1.3"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  VerticalAlignment="Center"
+                                  HorizontalAlignment="Left" />
+                            <TextBlock x:Name="FilterPlaceholder"
+                                       Grid.Column="1"
+                                       Text="Filtrele..."
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="13"
+                                       VerticalAlignment="Center"
+                                       IsHitTestVisible="False" />
+                            <TextBox x:Name="FilterBox"
+                                     Grid.Column="1"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Foreground="{StaticResource TextPrimaryBrush}"
+                                     CaretBrush="{StaticResource AccentBrush}"
+                                     FontSize="13"
+                                     Padding="0"
+                                     VerticalAlignment="Center"
+                                     TextChanged="FilterBox_TextChanged" />
+                            <Button x:Name="FilterClearBtn"
+                                    Grid.Column="2"
+                                    Width="24" Height="24"
+                                    Style="{StaticResource FenceHeaderButtonStyle}"
+                                    ToolTip="Filtreyi temizle"
+                                    Visibility="Collapsed"
+                                    Click="FilterClear_Click">
+                                <Path Data="M 2.5,2.5 L 7.5,7.5 M 7.5,2.5 L 2.5,7.5"
+                                      Width="10" Height="10"
+                                      Stroke="{StaticResource TextSecondaryBrush}"
+                                      StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round" />
+                            </Button>
+                        </Grid>
+
+                        <WrapPanel Orientation="Horizontal">
+                            <RadioButton x:Name="ChipAll" Content="Tümü" Tag="all" IsChecked="True"
+                                         Style="{StaticResource FenceFilterChipStyle}" Click="FilterChip_Click" />
+                            <RadioButton x:Name="ChipFolder" Content="Klasör" Tag="folder"
+                                         Style="{StaticResource FenceFilterChipStyle}" Click="FilterChip_Click" />
+                            <RadioButton x:Name="ChipDoc" Content="Belge" Tag="doc"
+                                         Style="{StaticResource FenceFilterChipStyle}" Click="FilterChip_Click" />
+                            <RadioButton x:Name="ChipImg" Content="Resim" Tag="img"
+                                         Style="{StaticResource FenceFilterChipStyle}" Click="FilterChip_Click" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                </StackPanel>
+
+                <!-- Satır 3: İçerik alanı -->
                 <ScrollViewer x:Name="Icerik"
-                              Grid.Row="2"
+                              Grid.Row="3"
                               Style="{StaticResource FenceScrollViewerStyle}"
                               RenderTransformOrigin="0.5,0">
                     <ScrollViewer.RenderTransform>
@@ -141,14 +313,14 @@
 
                 <!-- Boş çit görünümü -->
                 <StackPanel x:Name="EmptyStatePanel"
-                            Grid.Row="2"
+                            Grid.Row="3"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center"
                             Margin="20"
                             IsHitTestVisible="False"
                             Visibility="Collapsed">
                     <Path Data="M 3,6 C 3,4.9 3.9,4 5,4 L 10,4 L 12,6 L 21,6 C 22.1,6 23,6.9 23,8 L 23,18 C 23,19.1 22.1,20 21,20 L 5,20 C 3.9,20 3,19.1 3,18 Z M 13,10 L 13,16 M 10,13 L 13,16 L 16,13"
-                          Width="26" Height="24"
+                          Width="34" Height="32"
                           Stretch="Uniform"
                           HorizontalAlignment="Center"
                           Stroke="{StaticResource TextSecondaryBrush}"
@@ -158,7 +330,8 @@
                           StrokeEndLineCap="Round"
                           Margin="0,0,0,8"
                           Effect="{StaticResource TextReadabilityShadow}" />
-                    <TextBlock Text="Program, klasör veya dosyaları buraya sürükleyin"
+                    <TextBlock x:Name="EmptyStateText"
+                               Text="Program, klasör veya dosyaları buraya sürükleyin"
                                Foreground="{StaticResource TextSecondaryBrush}"
                                FontSize="12"
                                TextAlignment="Center"
@@ -169,7 +342,7 @@
 
                 <!-- Hata görünümü -->
                 <Border x:Name="ErrorStatePanel"
-                        Grid.Row="2"
+                        Grid.Row="3"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         Margin="16"
@@ -202,7 +375,7 @@
 
                 <!-- Sürükle-bırak vurgulama katmanı (kesikli iç çerçeve + mavi kapsül) -->
                 <Border x:Name="DropOverlay"
-                        Grid.RowSpan="3"
+                        Grid.RowSpan="4"
                         CornerRadius="{Binding CornerRadius, ElementName=RootBorder}"
                         Background="{StaticResource DropOverlayFillBrush}"
                         BorderBrush="{StaticResource DropOverlayBorderBrush}"
@@ -244,8 +417,9 @@
                     </Grid>
                 </Border>
 
-                <!-- Panelin üst kenarındaki sürekli ışık çizgisi -->
-                <Border Grid.RowSpan="3"
+                <!-- Panelin üst kenarındaki sürekli ışık çizgisi (çite özel renge uyarlanır) -->
+                <Border x:Name="TopEdgeGlowBorder"
+                        Grid.RowSpan="4"
                         Height="2"
                         Margin="18,0,18,0"
                         VerticalAlignment="Top"
@@ -255,13 +429,14 @@
 
                 <!-- Peek durumu: üst kenarda elektrik mavisi ışık çizgisi + ince dış çerçeve -->
                 <Border x:Name="PeekIndicator"
-                        Grid.RowSpan="3"
+                        Grid.RowSpan="4"
                         CornerRadius="{Binding CornerRadius, ElementName=RootBorder}"
                         BorderBrush="{StaticResource PeekBorderBrush}"
                         BorderThickness="1"
                         Opacity="0"
                         IsHitTestVisible="False">
-                    <Border Height="2.5"
+                    <Border x:Name="PeekTopEdgeBorder"
+                            Height="2.5"
                             Margin="24,0,24,0"
                             VerticalAlignment="Top"
                             CornerRadius="1.5"
@@ -269,6 +444,49 @@
                 </Border>
             </Grid>
         </Border>
+
+        <!-- Hızlı Dosya Önizleme Kartı (fare öğe üzerinde 550 ms durunca açılır) -->
+        <Popup x:Name="HoverPreviewPopup"
+               AllowsTransparency="True"
+               Placement="Mouse"
+               HorizontalOffset="18"
+               VerticalOffset="14"
+               StaysOpen="True"
+               IsOpen="False">
+            <Border Style="{StaticResource FencePreviewCardStyle}"
+                    IsHitTestVisible="False">
+                <StackPanel>
+                    <Border x:Name="PreviewThumbBorder"
+                            CornerRadius="6"
+                            ClipToBounds="True"
+                            Background="#24000000"
+                            BorderBrush="#22FFFFFF"
+                            BorderThickness="1"
+                            Margin="0,0,0,8"
+                            MaxHeight="135"
+                            Visibility="Collapsed">
+                        <Image x:Name="PreviewThumbImage"
+                               Stretch="Uniform"
+                               MaxWidth="220"
+                               MaxHeight="132" />
+                    </Border>
+                    <TextBlock x:Name="PreviewNameText"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="PreviewMetaText"
+                               Foreground="{StaticResource AccentTextBrush}"
+                               FontSize="12"
+                               Margin="0,3,0,0" />
+                    <TextBlock x:Name="PreviewPathText"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="12"
+                               Margin="0,2,0,0"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </Border>
+        </Popup>
 
         <!-- Görünmez boyutlandırma tutamakları -->
         <Thumb x:Name="ThumbRight"

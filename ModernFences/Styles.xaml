@@ -8,14 +8,14 @@
     <Color x:Key="DangerPressedColor">#FFE11D48</Color>
 
     <!-- Çerçeve ve ayırıcılar -->
-    <SolidColorBrush x:Key="SurfaceHairlineBorderBrush" Color="#33FFFFFF" />
-    <SolidColorBrush x:Key="HeaderDividerBrush" Color="#1AFFFFFF" />
-    <SolidColorBrush x:Key="ListRowDividerBrush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="SurfaceHairlineBorderBrush" Color="#45FFFFFF" />
+    <SolidColorBrush x:Key="HeaderDividerBrush" Color="#28FFFFFF" />
+    <SolidColorBrush x:Key="ListRowDividerBrush" Color="#22FFFFFF" />
 
     <!-- Metinler -->
-    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5FFFFFF" />
-    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A6FFFFFF" />
-    <SolidColorBrush x:Key="TextMutedBrush" Color="#7AFFFFFF" />
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#DDE2E8F0" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#BCCBD5E1" />
     <SolidColorBrush x:Key="DangerTextBrush" Color="#FFF87171" />
 
     <!-- Vurgu, Drop ve Peek -->
@@ -52,8 +52,8 @@
     </LinearGradientBrush>
 
     <!-- Kartlar (Seçenek B: ince füme kutu + elektrik mavisi hover) -->
-    <SolidColorBrush x:Key="CardNormalBrush" Color="#2B141820" />
-    <SolidColorBrush x:Key="CardNormalBorderBrush" Color="#24FFFFFF" />
+    <SolidColorBrush x:Key="CardNormalBrush" Color="#48101520" />
+    <SolidColorBrush x:Key="CardNormalBorderBrush" Color="#32FFFFFF" />
     <SolidColorBrush x:Key="CardHoverBrush" Color="#3338BDF8" />
     <SolidColorBrush x:Key="CardHoverBorderBrush" Color="#E638BDF8" />
     <SolidColorBrush x:Key="CardReorderTargetBrush" Color="#4738BDF8" />
@@ -82,11 +82,11 @@
     <SolidColorBrush x:Key="ScrollThumbPressedBrush" Color="#CC38BDF8" />
 
     <!-- İkincil pencereler (Ayarlar vb.) için koyu füme cam zemin -->
-    <SolidColorBrush x:Key="DialogGlassBackgroundBrush" Color="#D912161E" />
+    <SolidColorBrush x:Key="DialogGlassBackgroundBrush" Color="#EC0E131D" />
 
     <!-- Cam Sağ Tık Menüsü -->
-    <SolidColorBrush x:Key="MenuSurfaceBrush" Color="#F212161F" />
-    <SolidColorBrush x:Key="MenuBorderBrush" Color="#38FFFFFF" />
+    <SolidColorBrush x:Key="MenuSurfaceBrush" Color="#FA0D121C" />
+    <SolidColorBrush x:Key="MenuBorderBrush" Color="#48FFFFFF" />
     <SolidColorBrush x:Key="MenuHoverBrush" Color="#2E38BDF8" />
     <SolidColorBrush x:Key="MenuHoverBorderBrush" Color="#9938BDF8" />
     <SolidColorBrush x:Key="MenuDangerHoverBrush" Color="#38E11D48" />
@@ -96,10 +96,10 @@
     <!-- ==================== OKUNABİLİRLİK GÖLGESİ ==================== -->
     <DropShadowEffect x:Key="TextReadabilityShadow"
                       Color="#E6000000"
-                      BlurRadius="3"
+                      BlurRadius="4"
                       ShadowDepth="1"
                       Direction="270"
-                      Opacity="0.85"
+                      Opacity="0.96"
                       RenderingBias="Performance" />
 
     <!-- ==================== İKİNCİL PENCERE ÇERÇEVE STİLİ (AYARLAR VB.) ==================== -->
@@ -302,8 +302,8 @@
         <Setter Property="BorderBrush" Value="{StaticResource ListRowDividerBrush}" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
         <Setter Property="Margin" Value="0,1,0,1" />
-        <Setter Property="Padding" Value="8,5,10,5" />
-        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="10,6,12,6" />
+        <Setter Property="Height" Value="38" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Style.Triggers>
@@ -319,12 +319,13 @@
     <!-- Kart dosya adı TextBlock stili -->
     <Style x:Key="FenceItemLabelStyle" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="TextAlignment" Value="Center" />
         <Setter Property="TextWrapping" Value="Wrap" />
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-        <Setter Property="MaxHeight" Value="32" />
-        <Setter Property="Margin" Value="0,5,0,0" />
+        <Setter Property="MaxHeight" Value="36" />
+        <Setter Property="Margin" Value="0,6,0,0" />
         <Setter Property="Effect" Value="{StaticResource TextReadabilityShadow}" />
     </Style>
 
@@ -343,8 +344,8 @@
 
     <Style x:Key="FenceMenuItemStyle" TargetType="MenuItem">
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="Padding" Value="10,6,12,6" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Padding" Value="10,7,14,7" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
@@ -361,7 +362,7 @@
                                 SnapsToDevicePixels="True">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="24" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
@@ -462,7 +463,7 @@
                             SnapsToDevicePixels="True">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="24" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <ContentPresenter Grid.Column="0"
@@ -695,4 +696,79 @@
         </DoubleAnimation>
     </Storyboard>
 
+
+    <!-- ==================== ÇİT İÇİ HIZLI FİLTRE YONGALARI ==================== -->
+    <Style x:Key="FenceFilterChipStyle" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Margin" Value="0,0,5,0" />
+        <Setter Property="Padding" Value="10,3.5" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="ChipBd"
+                            Background="#1CFFFFFF"
+                            BorderBrush="#24FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="ChipBd" Property="Background" Value="#2EFFFFFF" />
+                            <Setter Property="Foreground" Value="#FFFFFFFF" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="ChipBd" Property="Background" Value="#3838BDF8" />
+                            <Setter TargetName="ChipBd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            <Setter Property="Foreground" Value="#FFFFFFFF" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== HIZLI DOSYA ÖNİZLEME KARTI ==================== -->
+    <Style x:Key="FencePreviewCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="#FA0D121C" />
+        <Setter Property="BorderBrush" Value="#6638BDF8" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Padding" Value="12" />
+        <Setter Property="MaxWidth" Value="284" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <!-- Koyu cam ToolTip stili (beyaz klasik Windows ipucu kutularını tamamen değiştirir) -->
+    <Style TargetType="ToolTip">
+        <Setter Property="Foreground" Value="#FFF1F5F9" />
+        <Setter Property="FontFamily" Value="Segoe UI" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Border Background="#F20D121C"
+                            BorderBrush="#38FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="10,6"
+                            Margin="4"
+                            SnapsToDevicePixels="True">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.55" Color="#000000" />
+                        </Border.Effect>
+                        <ContentPresenter />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -42,7 +43,7 @@ namespace ModernFences
         public bool AutoHide = false;
 
         // Ekstra görünüm
-        public int IconSize = 36;   // simge boyutu (px)
+        public int IconSize = 40;   // simge boyutu (px)
         public int Corner = 10;     // köşe yuvarlaklığı
         public bool Locked = false; // taşıma/boyutlandırma kilidi
         public int Sort = 0;        // 0=ada göre, 1=türe göre
@@ -61,6 +62,9 @@ namespace ModernFences
         public bool IconTint = false;  // simgeleri tek renk (beyaz) yap
         public int IconFade = 100;     // simge opaklığı 0..100 (Chameleon)
         public bool ListView = false;  // kompakt liste görünümü
+        public string AccentHex = "#38BDF8"; // üst ışık çizgisi vurgu rengi
+        public bool ShowFilter = false;      // çit içi hızlı filtre çubuğu
+        public string IconKey = "folder";    // başlık vektör simgesi ("none" = gizli)
     }
 
     public class RuleData
@@ -76,7 +80,49 @@ namespace ModernFences
         public List<RuleData> Rules = new List<RuleData>();
         public bool StartWithWindows = false;
         public int CurrentPage = 0;        // aktif masaüstü sayfası
+        public int PageCount = 3;          // toplam sayfa sayısı (1..12)
         public bool DoubleClickHide = false; // masaüstüne çift tıkla gizle
+        public bool ShowPageHud = true;      // yüzen alt komut çubuğu
+        public List<string> PageNames = new List<string> { "İş", "Sayfa 2", "Sayfa 3" };
+        public List<string> PageIcons = new List<string> { "work", "none", "none" };
+
+        public void EnsurePages()
+        {
+            if (PageCount < 1) PageCount = 1;
+            if (PageCount > 12) PageCount = 12;
+            if (PageNames == null) PageNames = new List<string>();
+            if (PageIcons == null) PageIcons = new List<string>();
+            while (PageNames.Count < PageCount) PageNames.Add("Sayfa " + (PageNames.Count + 1));
+            while (PageIcons.Count < PageCount) PageIcons.Add("none");
+            if (PageNames.Count > PageCount) PageNames.RemoveRange(PageCount, PageNames.Count - PageCount);
+            if (PageIcons.Count > PageCount) PageIcons.RemoveRange(PageCount, PageIcons.Count - PageCount);
+            if (CurrentPage < 0) CurrentPage = 0;
+            if (CurrentPage >= PageCount) CurrentPage = PageCount - 1;
+        }
+
+        public string GetPageLabel(int idx)
+        {
+            if (PageNames != null && idx >= 0 && idx < PageNames.Count && !string.IsNullOrWhiteSpace(PageNames[idx]))
+                return PageNames[idx];
+            return "Sayfa " + (idx + 1);
+        }
+        public List<string> DockPins = new List<string>();
+        public double HudX = double.NaN;
+        public double HudY = double.NaN;
+        public bool HudAutoPeek = true;
+        public bool DesktopWheelPages = true;   // masaüstünde fare tekerleğiyle sayfa çevir
+        public bool DesktopTypeSearch = true;   // masaüstünde harf yazınca anında arama (ör. "eska")
+        public string TutanakTemplate = "";     // şablon tutanak dosyası (.docx/.xlsx)
+        public List<TutanakEntry> Tutanaklar = new List<TutanakEntry>();
+    }
+
+    public class TutanakEntry
+    {
+        public string Id = Guid.NewGuid().ToString("N").Substring(0, 8);
+        public string Label = "";
+        public string Source = "";
+        public string FolderPath = "";
+        public int Status = 0; // 0=İnceleniyor, 1=Eksik Evrak, 2=Tamamlandı
     }
 
     // =====================================================================
@@ -99,6 +145,8 @@ namespace ModernFences
         private DispatcherTimer _zWatch;
         private bool _allHidden;
         private Forms.NotifyIcon _tray;
+        private PageSwitcherHud _pageHud;
+        private SnapGuideOverlay _snapOverlay;
 
         // Config listeleri UI ve izleyici (watcher) iş parçacığı arasında paylaşılır
         private readonly object _cfgLock = new object();
@@ -170,13 +218,21 @@ namespace ModernFences
             // Masaüstüne dönüldüğünde Explorer WorkerW'yi öne alıyor ve
             // çitler onun arkasında kalıyordu. Masaüstü öne geldiğinde
             // pencereleri masaüstünün hemen üstüne geri koy.
-            _zWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            // Süre 1000 ms'de kalıyor: "Masaüstünü göster" köşesine basıldığında
+            // Explorer WorkerW'yi öne alıyor ve bize hiç mesaj gelmiyor; çitleri
+            // geri koyan tek şey bu zamanlayıcı. Asıl CPU sorunu süre değil,
+            // her tıkta HER ÇİT için pencere listesini baştan taramaktı:
+            // artık tarama tıkta bir kez yapılıp sonucu tüm pencereler paylaşıyor.
+            _zWatch = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1000) };
             // Koşulsuz: "Masaüstünü göster" köşesine tıklandığında ön plan
             // penceresi masaüstü OLMUYOR (görev çubuğu oluyor), bu yüzden
             // eski "yalnızca masaüstü öndeyse" koşulu çitleri kayıp bırakıyordu.
             _zWatch.Tick += (s, ev) =>
             {
-                foreach (var w in _windows) w.NudgeZOrder();
+                List<IntPtr> inSlot;
+                IntPtr target = Native.ScanDesktopSlot(out inSlot);
+                foreach (var w in _windows) w.NudgeZOrder(target, inSlot);
+                if (_pageHud != null) _pageHud.NudgeZOrder(target, inSlot);
             };
             _zWatch.Start();
 
@@ -192,7 +248,10 @@ namespace ModernFences
             SetupHotkeys();
             StartDesktopWatcher();
             SetupTray();
-            if (Config.DoubleClickHide) InstallMouseHook();
+            if (Config.DoubleClickHide || Config.DesktopWheelPages) InstallMouseHook();
+            if (Config.DesktopTypeSearch) InstallKeyboardHook();
+            StartSearchIndexer();
+            _pageHud = new PageSwitcherHud(this);
             ApplyPageVisibility();
 
             // Kayıt defterindeki gerçekle eşitle: kurulum sihirbazı da bu
@@ -299,20 +358,39 @@ namespace ModernFences
             _wallWatch.Tick += (s, e) =>
             {
                 if (DateTime.UtcNow > _wallFastUntil &&
-                    _wallWatch.Interval < TimeSpan.FromSeconds(3))
-                    _wallWatch.Interval = TimeSpan.FromSeconds(3);
+                    _wallWatch.Interval < TimeSpan.FromSeconds(5))
+                    _wallWatch.Interval = TimeSpan.FromSeconds(5);
                 CheckWallpaperChanged();
             };
             _wallWatch.Start();
         }
 
+        private int _wallChecking;
+
+        /// <summary>
+        /// İmza hesabı disk erişimi yapıyor (klasör listesi + dosya tarihleri).
+        /// Bunu UI iş parçacığında yapmak arayüzü takılıyordu; artık arka planda
+        /// hesaplanıyor ve yalnızca gerçekten değiştiğinde UI'ya dönülüyor.
+        /// </summary>
         private void CheckWallpaperChanged()
         {
-            try
+            if (Interlocked.Exchange(ref _wallChecking, 1) == 1) return;
+            string known = _wallSignature;
+            System.Threading.Tasks.Task.Run(() =>
             {
-                if (Native.GetWallpaperSignature() != _wallSignature) BuildWallpaper();
-            }
-            catch (Exception ex) { LogError(ex); }
+                try
+                {
+                    string now = Native.GetWallpaperSignature();
+                    if (now != known)
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            try { if (Native.GetWallpaperSignature() != _wallSignature) BuildWallpaper(); }
+                            catch (Exception ex) { LogError(ex); }
+                        }), System.Windows.Threading.DispatcherPriority.Background);
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref _wallChecking, 0); }
+            });
         }
 
         private static string _tempWall;
@@ -498,29 +576,52 @@ namespace ModernFences
                 menu.Items.Add("Tümünü Gizle").Click += (s, e) => HideAllFences();
                 menu.Items.Add("Yeni Pencere").Click += (s, e) => NewFence();
 
-                // Sayfa alt menüsü
-                var pageMenu = new Forms.ToolStripMenuItem("Masaüstü Sayfası");
-                for (int i = 0; i < 5; i++)
+                // Dinamik sayfa alt menüsü
+                var pageMenu = new Forms.ToolStripMenuItem("Sayfalar");
+                pageMenu.DropDownOpening += (s, e) =>
                 {
-                    int pg = i;
-                    var it = new Forms.ToolStripMenuItem("Sayfa " + (pg + 1));
-                    it.Click += (s, e) => ShowPage(pg);
-                    pageMenu.DropDownItems.Add(it);
-                }
+                    pageMenu.DropDownItems.Clear();
+                    Config.EnsurePages();
+                    for (int i = 0; i < Config.PageCount; i++)
+                    {
+                        int pg = i;
+                        var it = new Forms.ToolStripMenuItem(Config.GetPageLabel(pg))
+                        {
+                            Checked = Config.CurrentPage == pg
+                        };
+                        it.Click += (s2, e2) => ShowPage(pg);
+                        pageMenu.DropDownItems.Add(it);
+                    }
+                    if (Config.PageCount < 12)
+                    {
+                        pageMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+                        var addIt = new Forms.ToolStripMenuItem("+ Yeni Sayfa Ekle");
+                        addIt.Click += (s2, e2) => AddPage(null);
+                        pageMenu.DropDownItems.Add(addIt);
+                    }
+                };
                 menu.Items.Add(pageMenu);
 
-                menu.Items.Add("Anlık Görüntü…").Click += (s, e) =>
+                menu.Items.Add("Düzen Yedekleri…").Click += (s, e) =>
                     SnapshotDialog.Show(this);
 
-                menu.Items.Add("Yetim Öğeleri Kurtar…").Click += (s, e) =>
+                menu.Items.Add("Kayıp Dosyaları Masaüstüne Kurtar…").Click += (s, e) =>
                 {
                     int n = RecoverOrphanStores();
                     MessageBox.Show(
                         n == 0
-                            ? "Sahipsiz öğe bulunamadı."
-                            : n + " öğe masaüstüne kurtarıldı.",
+                            ? "Kurtarılacak kayıp dosya bulunamadı."
+                            : n + " dosya masaüstüne kurtarıldı.",
                         "Modern Fences");
                 };
+
+                var hudMenu = new Forms.ToolStripMenuItem("Alt Çubuğu Göster")
+                {
+                    Checked = Config.ShowPageHud,
+                    CheckOnClick = true
+                };
+                hudMenu.Click += (s, e) => SetPageHudVisible(hudMenu.Checked);
+                menu.Items.Add(hudMenu);
 
                 var dbl = new Forms.ToolStripMenuItem("Masaüstüne çift tıkla gizle")
                 {
@@ -530,7 +631,7 @@ namespace ModernFences
                 dbl.Click += (s, e) =>
                 {
                     Config.DoubleClickHide = dbl.Checked;
-                    if (dbl.Checked) InstallMouseHook(); else RemoveMouseHook();
+                    if (dbl.Checked || Config.DesktopWheelPages) InstallMouseHook(); else RemoveMouseHook();
                     SaveConfig();
                 };
                 menu.Items.Add(dbl);
@@ -561,28 +662,6 @@ namespace ModernFences
         {
             _allHidden = true;
             ApplyPageVisibility();
-        }
-
-        /// <summary>
-        /// Bütün çit pencerelerini kapatıp ayar dosyasından yeniden kurar.
-        /// Pencereler bir şekilde görünmez kalırsa (ekran düzeni değişimi,
-        /// kabukla ilgili bir aksilik) uygulamadan çıkmadan toparlanmanın
-        /// yolu budur. Öğelere ve ayarlara dokunmaz.
-        /// </summary>
-        public void RebuildAllWindows()
-        {
-            try
-            {
-                foreach (var w in _windows.ToArray())
-                {
-                    try { w.Close(); } catch (Exception ex) { LogError(ex); }
-                }
-                _windows.Clear();
-                _allHidden = false;
-                foreach (var d in Config.Fences.ToArray()) OpenFence(d);
-                ApplyPageVisibility();
-            }
-            catch (Exception ex) { LogError(ex); }
         }
 
         // Çıkış: bekleyen kayıt varsa önce onu diske yaz
@@ -660,6 +739,295 @@ namespace ModernFences
             lock (_cfgLock) Config.Fences.Add(d);
             OpenFence(d);
             SaveConfig();
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+        }
+
+        public void NewPortalFence()
+        {
+            string folder = Native.PickFolder("Klasör portalı için klasör seçin");
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return;
+            string title = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(title)) title = folder;
+            var d = new FenceData
+            {
+                Title = title,
+                PortalPath = folder,
+                IconKey = "folder",
+                X = 240 + _windows.Count * 32,
+                Y = 140 + _windows.Count * 32,
+                Page = Config.CurrentPage
+            };
+            lock (_cfgLock) Config.Fences.Add(d);
+            OpenFence(d);
+            SaveConfig();
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+        }
+
+        public bool AreAnyExpandedOnPage()
+        {
+            foreach (var w in _windows)
+                if (w.Data.Page == Config.CurrentPage && !w.Data.Collapsed)
+                    return true;
+            return false;
+        }
+
+        public void ToggleCollapseAllOnPage()
+        {
+            bool collapse = AreAnyExpandedOnPage();
+            foreach (var w in _windows)
+            {
+                if (w.Data.Page != Config.CurrentPage) continue;
+                w.Data.AutoHide = false;
+                w.Data.Collapsed = collapse;
+                w.ApplyAppearance();
+            }
+            SaveConfig();
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+        }
+
+        public bool AreAllLockedOnPage()
+        {
+            bool any = false;
+            foreach (var w in _windows)
+            {
+                if (w.Data.Page != Config.CurrentPage) continue;
+                any = true;
+                if (!w.Data.Locked) return false;
+            }
+            return any;
+        }
+
+        public void ToggleLockAllOnPage()
+        {
+            bool lockNow = !AreAllLockedOnPage();
+            foreach (var w in _windows)
+            {
+                if (w.Data.Page != Config.CurrentPage) continue;
+                w.Data.Locked = lockNow;
+            }
+            SaveConfig();
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+        }
+
+        public int CountFencesOnPage(int page)
+        {
+            int c = 0;
+            lock (_cfgLock)
+            {
+                foreach (var f in Config.Fences)
+                    if (f.Page == page) c++;
+            }
+            return c;
+        }
+
+        public void NewNetworkPortalFence()
+        {
+            string unc = PromptDialog.Show(
+                "Ağ paylaşımı yolu (örn. \\\\AHMET-PC\\Paylasim veya \\\\192.168.1.12\\Firmalar):",
+                "Ağ Paylaşımı Portalı", "\\\\");
+            if (string.IsNullOrWhiteSpace(unc) || unc.Trim() == "\\\\") return;
+            unc = unc.Trim().TrimEnd('\\');
+            string defaultTitle = Path.GetFileName(unc);
+            if (string.IsNullOrWhiteSpace(defaultTitle)) defaultTitle = unc.TrimStart('\\');
+            string title = PromptDialog.Show("Bu paylaşım kartının görünen adı (örn. Ahmet PC):", "Kart Adı", defaultTitle);
+            if (string.IsNullOrWhiteSpace(title)) title = defaultTitle;
+
+            var d = new FenceData
+            {
+                Title = title.Trim(),
+                PortalPath = unc,
+                IconKey = "globe",
+                ListView = true,
+                ShowFilter = true,
+                Width = 360,
+                Height = 440,
+                X = 220 + _windows.Count * 32,
+                Y = 120 + _windows.Count * 32,
+                Page = Config.CurrentPage
+            };
+            lock (_cfgLock) Config.Fences.Add(d);
+            OpenFence(d);
+            SaveConfig();
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+            RebuildSearchIndexAsync();
+        }
+
+        public void AddTutanakItem(string label, string source, string folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath)) return;
+            lock (_cfgLock)
+            {
+                foreach (var existing in Config.Tutanaklar)
+                {
+                    if (string.Equals(existing.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        TutanakDialog.Show(this);
+                        return;
+                    }
+                }
+                Config.Tutanaklar.Insert(0, new TutanakEntry
+                {
+                    Label = string.IsNullOrWhiteSpace(label) ? Path.GetFileName(folderPath) : label,
+                    Source = source ?? "",
+                    FolderPath = folderPath,
+                    Status = 0
+                });
+            }
+            SaveConfig();
+            TutanakDialog.Show(this);
+        }
+
+        public void SetDesktopWheelPages(bool on)
+        {
+            Config.DesktopWheelPages = on;
+            if (on || Config.DoubleClickHide) InstallMouseHook();
+            else RemoveMouseHook();
+            SaveConfig();
+        }
+
+        public void SetDesktopTypeSearch(bool on)
+        {
+            Config.DesktopTypeSearch = on;
+            if (on) InstallKeyboardHook();
+            else RemoveKeyboardHook();
+            SaveConfig();
+        }
+
+        // ================= ARKA PLAN AĞ & PORTAL ARAMA DİZİNİ =================
+        public class IndexedItem
+        {
+            public string Name;
+            public string FullPath;
+            public string DisplayPath;
+            public string FenceTitle;
+            public bool IsDir;
+            public int Page;
+        }
+
+        private readonly object _indexLock = new object();
+        private List<IndexedItem> _searchIndex = new List<IndexedItem>();
+        private int _indexing;
+
+        private long _indexBuiltTicks;   // arka iş parçacığından yazılır: Interlocked
+
+        /// <summary>
+        /// Eskiden her 2 dakikada bir bütün çit/portal ağacı (portallarda 3
+        /// seviye derine) taranıyordu; kullanılmasa da sürekli disk ve CPU
+        /// harcıyordu. Artık yalnızca arama penceresi açılırken, dizin
+        /// bayatlamışsa yenilenir.
+        /// </summary>
+        private void StartSearchIndexer()
+        {
+            RebuildSearchIndexAsync();
+        }
+
+        /// <summary>Arama açılmadan önce çağrılır: dizin 30 sn'den eskiyse tazelenir.</summary>
+        public void EnsureSearchIndexFresh()
+        {
+            long built = Interlocked.Read(ref _indexBuiltTicks);
+            if (built == 0 || (DateTime.UtcNow.Ticks - built) >= TimeSpan.TicksPerSecond * 30)
+                RebuildSearchIndexAsync();
+        }
+
+        public List<IndexedItem> GetSearchIndexSnapshot()
+        {
+            lock (_indexLock) return new List<IndexedItem>(_searchIndex);
+        }
+
+        public void RebuildSearchIndexAsync()
+        {
+            if (Interlocked.Exchange(ref _indexing, 1) == 1) return;
+            var fencesCopy = new List<FenceData>();
+            lock (_cfgLock)
+            {
+                foreach (var f in Config.Fences)
+                {
+                    fencesCopy.Add(new FenceData
+                    {
+                        Id = f.Id,
+                        Title = f.Title,
+                        PortalPath = f.PortalPath,
+                        Page = f.Page
+                    });
+                }
+            }
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                var built = new List<IndexedItem>();
+                try
+                {
+                    foreach (var f in fencesCopy)
+                    {
+                        if (built.Count >= 3000) break;
+                        bool isPortal = !string.IsNullOrEmpty(f.PortalPath);
+                        string root = isPortal ? f.PortalPath : StorePathFor(f);
+                        if (string.IsNullOrEmpty(root)) continue;
+                        try
+                        {
+                            if (!Directory.Exists(root)) continue;
+                            ScanDirIntoIndex(root, root, f.Title ?? "", f.Page, isPortal ? 3 : 1, 0, built);
+                        }
+                        catch { }
+                    }
+                    lock (_indexLock) _searchIndex = built;
+                    Interlocked.Exchange(ref _indexBuiltTicks, DateTime.UtcNow.Ticks);
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref _indexing, 0); }
+            });
+        }
+
+        private static void ScanDirIntoIndex(string root, string dir, string fenceTitle, int page, int maxDepth, int depth, List<IndexedItem> dst)
+        {
+            if (depth > maxDepth || dst.Count >= 3000) return;
+            try
+            {
+                string relParent = dir.Length > root.Length
+                    ? dir.Substring(root.Length).Trim('\\', '/')
+                    : "";
+                string displayBase = string.IsNullOrEmpty(relParent)
+                    ? fenceTitle
+                    : fenceTitle + " › " + relParent.Replace("\\", " › ");
+
+                foreach (var sub in Directory.GetDirectories(dir))
+                {
+                    if (dst.Count >= 3000) return;
+                    string name = Path.GetFileName(sub);
+                    if (string.IsNullOrEmpty(name) || name.StartsWith(".")) continue;
+                    dst.Add(new IndexedItem
+                    {
+                        Name = name,
+                        FullPath = sub,
+                        DisplayPath = displayBase,
+                        FenceTitle = fenceTitle,
+                        IsDir = true,
+                        Page = page
+                    });
+                    if (depth < maxDepth)
+                        ScanDirIntoIndex(root, sub, fenceTitle, page, maxDepth, depth + 1, dst);
+                }
+
+                // Dosyaları 2. seviyeye kadar ekle (firma/dönem içindeki tutanak ve PDF'ler)
+                if (depth <= maxDepth)
+                {
+                    foreach (var file in Directory.GetFiles(dir))
+                    {
+                        if (dst.Count >= 3000) return;
+                        string name = Path.GetFileName(file);
+                        if (string.IsNullOrEmpty(name) || name.StartsWith("~$")) continue;
+                        dst.Add(new IndexedItem
+                        {
+                            Name = name,
+                            FullPath = file,
+                            DisplayPath = displayBase,
+                            FenceTitle = fenceTitle,
+                            IsDir = false,
+                            Page = page
+                        });
+                    }
+                }
+            }
+            catch { }
         }
 
         public void RemoveFence(MainWindow window, FenceData d)
@@ -711,6 +1079,12 @@ namespace ModernFences
             {
                 try
                 {
+                    if (Native.IsRecycleBinEntry(dir))
+                    {
+                        Directory.Delete(dir, true);
+                        Native.SetDesktopRecycleBinHidden(false);
+                        continue;
+                    }
                     string dst = Unique(Path.Combine(desktop, Path.GetFileName(dir)), true);
                     SuppressRuleFor(dst);
                     MovePath(dir, dst, true);
@@ -933,9 +1307,87 @@ namespace ModernFences
                     {
                         cfg.CurrentPage = ParseInt(line.Substring("CURRENTPAGE=".Length), 0);
                     }
+                    else if (line.StartsWith("PAGECOUNT="))
+                    {
+                        cfg.PageCount = ParseInt(line.Substring("PAGECOUNT=".Length), 3);
+                    }
                     else if (line.StartsWith("DBLCLICKHIDE="))
                     {
                         cfg.DoubleClickHide = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("SHOWPAGEHUD="))
+                    {
+                        cfg.ShowPageHud = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("PAGENAMES="))
+                    {
+                        var parts = line.Substring("PAGENAMES=".Length).Split('|');
+                        cfg.PageNames = new List<string>();
+                        for (int pi = 0; pi < parts.Length && pi < 12; pi++)
+                        {
+                            string nm = Uri.UnescapeDataString(parts[pi]);
+                            cfg.PageNames.Add(string.IsNullOrWhiteSpace(nm) ? ("Sayfa " + (pi + 1)) : nm);
+                        }
+                        if (cfg.PageNames.Count > cfg.PageCount) cfg.PageCount = cfg.PageNames.Count;
+                    }
+                    else if (line.StartsWith("PAGEICONS="))
+                    {
+                        var parts = line.Substring("PAGEICONS=".Length).Split('|');
+                        cfg.PageIcons = new List<string>();
+                        for (int pi = 0; pi < parts.Length && pi < 12; pi++)
+                        {
+                            string ik = Uri.UnescapeDataString(parts[pi]);
+                            cfg.PageIcons.Add(string.IsNullOrWhiteSpace(ik) ? "none" : ik);
+                        }
+                    }
+                    else if (line.StartsWith("HUDPOS="))
+                    {
+                        var parts = line.Substring("HUDPOS=".Length).Split('|');
+                        if (parts.Length >= 2)
+                        {
+                            double hx, hy;
+                            if (double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hx) &&
+                                double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hy))
+                            {
+                                cfg.HudX = hx;
+                                cfg.HudY = hy;
+                            }
+                        }
+                    }
+                    else if (line.StartsWith("HUDAUTOHIDE="))
+                    {
+                        cfg.HudAutoPeek = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("DOCKPIN="))
+                    {
+                        string pin = Uri.UnescapeDataString(line.Substring("DOCKPIN=".Length));
+                        if (!string.IsNullOrWhiteSpace(pin) && cfg.DockPins.Count < 6 && !cfg.DockPins.Contains(pin))
+                            cfg.DockPins.Add(pin);
+                    }
+                    else if (line.StartsWith("DESKWHEEL="))
+                    {
+                        cfg.DesktopWheelPages = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("DESKTYPE="))
+                    {
+                        cfg.DesktopTypeSearch = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("TUTANAKTEMPLATE="))
+                    {
+                        cfg.TutanakTemplate = Uri.UnescapeDataString(line.Substring("TUTANAKTEMPLATE=".Length));
+                    }
+                    else if (line.StartsWith("TUTANAK|"))
+                    {
+                        var p = line.Split('|');
+                        if (p.Length >= 5)
+                            cfg.Tutanaklar.Add(new TutanakEntry
+                            {
+                                Id = p[1],
+                                Label = Uri.UnescapeDataString(p[2]),
+                                Source = Uri.UnescapeDataString(p[3]),
+                                FolderPath = Uri.UnescapeDataString(p[4]),
+                                Status = p.Length >= 6 ? ParseInt(p[5], 0) : 0
+                            });
                     }
                     else if (line.StartsWith("RULE|"))
                     {
@@ -986,7 +1438,7 @@ namespace ModernFences
                             }
                             if (p.Length >= 18)
                             {
-                                fd.IconSize = ParseInt(p[13], 36);
+                                fd.IconSize = ParseInt(p[13], 40);
                                 fd.Corner = ParseInt(p[14], 10);
                                 fd.Locked = p[15] == "1";
                                 fd.Sort = ParseInt(p[16], 0);
@@ -1002,6 +1454,18 @@ namespace ModernFences
                             if (p.Length >= 23)
                             {
                                 fd.ListView = p[22] == "1";
+                            }
+                            if (p.Length >= 24 && !string.IsNullOrWhiteSpace(p[23]))
+                            {
+                                fd.AccentHex = Uri.UnescapeDataString(p[23]);
+                            }
+                            if (p.Length >= 25)
+                            {
+                                fd.ShowFilter = p[24] == "1";
+                            }
+                            if (p.Length >= 26 && !string.IsNullOrWhiteSpace(p[25]))
+                            {
+                                fd.IconKey = Uri.UnescapeDataString(p[25]);
                             }
                             cfg.Fences.Add(fd);
                         }
@@ -1042,8 +1506,44 @@ namespace ModernFences
             {
                 var sb = new StringBuilder();
                 sb.AppendLine("STARTWITHWINDOWS=" + (Config.StartWithWindows ? "1" : "0"));
+                Config.EnsurePages();
                 sb.AppendLine("CURRENTPAGE=" + Config.CurrentPage);
+                sb.AppendLine("PAGECOUNT=" + Config.PageCount);
                 sb.AppendLine("DBLCLICKHIDE=" + (Config.DoubleClickHide ? "1" : "0"));
+                sb.AppendLine("SHOWPAGEHUD=" + (Config.ShowPageHud ? "1" : "0"));
+                var escNames = new string[Config.PageCount];
+                var escIcons = new string[Config.PageCount];
+                for (int pi = 0; pi < Config.PageCount; pi++)
+                {
+                    escNames[pi] = Uri.EscapeDataString(Config.GetPageLabel(pi));
+                    string ik = (pi < Config.PageIcons.Count && !string.IsNullOrWhiteSpace(Config.PageIcons[pi]))
+                        ? Config.PageIcons[pi] : "none";
+                    escIcons[pi] = Uri.EscapeDataString(ik);
+                }
+                sb.AppendLine("PAGENAMES=" + string.Join("|", escNames));
+                sb.AppendLine("PAGEICONS=" + string.Join("|", escIcons));
+                if (!double.IsNaN(Config.HudX) && !double.IsNaN(Config.HudY))
+                    sb.AppendLine("HUDPOS="
+                        + Config.HudX.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|"
+                        + Config.HudY.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                sb.AppendLine("HUDAUTOHIDE=" + (Config.HudAutoPeek ? "1" : "0"));
+                if (Config.DockPins != null)
+                    foreach (var pin in Config.DockPins)
+                        if (!string.IsNullOrWhiteSpace(pin))
+                            sb.AppendLine("DOCKPIN=" + Uri.EscapeDataString(pin));
+                sb.AppendLine("DESKWHEEL=" + (Config.DesktopWheelPages ? "1" : "0"));
+                sb.AppendLine("DESKTYPE=" + (Config.DesktopTypeSearch ? "1" : "0"));
+                if (!string.IsNullOrWhiteSpace(Config.TutanakTemplate))
+                    sb.AppendLine("TUTANAKTEMPLATE=" + Uri.EscapeDataString(Config.TutanakTemplate));
+                if (Config.Tutanaklar != null)
+                    foreach (var t in Config.Tutanaklar)
+                        sb.AppendLine(string.Join("|",
+                            "TUTANAK",
+                            t.Id ?? "",
+                            Uri.EscapeDataString(t.Label ?? ""),
+                            Uri.EscapeDataString(t.Source ?? ""),
+                            Uri.EscapeDataString(t.FolderPath ?? ""),
+                            t.Status.ToString()));
                 foreach (var f in Config.Fences)
                 {
                     sb.AppendLine(string.Join("|",
@@ -1069,7 +1569,10 @@ namespace ModernFences
                         Uri.EscapeDataString(f.GroupId ?? ""),
                         f.IconTint ? "1" : "0",
                         f.IconFade.ToString(),
-                        f.ListView ? "1" : "0"));
+                        f.ListView ? "1" : "0",
+                        Uri.EscapeDataString(string.IsNullOrWhiteSpace(f.AccentHex) ? "#38BDF8" : f.AccentHex),
+                        f.ShowFilter ? "1" : "0",
+                        Uri.EscapeDataString(string.IsNullOrWhiteSpace(f.IconKey) ? "folder" : f.IconKey)));
                 }
                 foreach (var r in Config.Rules)
                 {
@@ -1198,6 +1701,38 @@ namespace ModernFences
 
         // ================= OTOMATİK KURALLAR (masaüstü izleyici) ===============
         private FileSystemWatcher _desktopWatcher;
+
+        /// <summary>
+        /// Sürekli çalışan arka plan işlerinin dökümü. CPU sorusu geldiğinde
+        /// hangi özelliğin sistem çapında kanca kurduğunu buradan görebiliriz.
+        /// </summary>
+        public string LoadDiagnostics
+        {
+            get
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append("çit penceresi: ").Append(_windows.Count).Append("\n");
+                sb.Append("fare kancası (sistem çapında): ")
+                  .Append(_mouseHook != IntPtr.Zero ? "AÇIK" : "kapalı");
+                if (_mouseHook != IntPtr.Zero)
+                    sb.Append(Config.DesktopWheelPages
+                        ? "  ← masaüstünde tekerlekle sayfa"
+                        : "  ← masaüstüne çift tıkla gizle");
+                sb.Append("\n");
+                sb.Append("klavye kancası (sistem çapında): ")
+                  .Append(_keyHook != IntPtr.Zero ? "AÇIK  ← masaüstünde yazarak ara" : "kapalı").Append("\n");
+                sb.Append("z-sırası bekçisi: ")
+                  .Append(_zWatch != null && _zWatch.IsEnabled
+                      ? ((int)_zWatch.Interval.TotalMilliseconds) + " ms"
+                      : "kapalı").Append("\n");
+                sb.Append("duvar kâğıdı yoklaması: ")
+                  .Append(_wallWatch != null && _wallWatch.IsEnabled
+                      ? ((int)_wallWatch.Interval.TotalMilliseconds) + " ms (arka iş parçacığı)"
+                      : "kapalı").Append("\n");
+                sb.Append("arama dizini: istek üzerine (düzenli tarama yok)");
+                return sb.ToString();
+            }
+        }
 
         public void StartDesktopWatcher()
         {
@@ -1344,15 +1879,143 @@ namespace ModernFences
                     if (shownGroups.Contains(d.GroupId)) vis = false;   // grupta tek üye görünür
                     else shownGroups.Add(d.GroupId);
                 }
-                if (vis) w.Show(); else w.Hide();
+                bool wasVis = w.IsVisible;
+                if (vis)
+                {
+                    w.Show();
+                    if (!wasVis) w.PlayEntranceAnimation();
+                }
+                else w.Hide();
                 w.RefreshTabs();
             }
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+        }
+
+        public void SetPageHudVisible(bool on)
+        {
+            Config.ShowPageHud = on;
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
+            SaveConfig();
+        }
+
+        public void UpdateSnapGuides(MainWindow moving, out double? snapX, out double? snapY)
+        {
+            snapX = null;
+            snapY = null;
+            if (moving == null) return;
+
+            var others = new List<Rect>();
+            foreach (var w in _windows)
+            {
+                if (w == moving || !w.IsVisible) continue;
+                others.Add(new Rect(w.Left, w.Top, w.ActualWidth > 0 ? w.ActualWidth : w.Width,
+                                    w.ActualHeight > 0 ? w.ActualHeight : w.Height));
+            }
+            if (others.Count == 0) { HideSnapGuides(); return; }
+
+            var m = new Rect(moving.Left, moving.Top,
+                             moving.ActualWidth > 0 ? moving.ActualWidth : moving.Width,
+                             moving.ActualHeight > 0 ? moving.ActualHeight : moving.Height);
+
+            const double tol = 10.0;
+            const double gap = 12.0;
+
+            double? guideX = null, guideY = null;
+            double bestDx = tol + 1, bestDy = tol + 1;
+            Rect? gapRect = null;
+            string gapLabel = null;
+
+            foreach (var o in others)
+            {
+                // Dikey kenar hizalamaları (Left/Right) + 12px boşluk yapışması
+                double[] xTargets = { o.Left, o.Right - m.Width, o.Right + gap, o.Left - m.Width - gap };
+                double[] xLines   = { o.Left, o.Right,           o.Right + gap, o.Left - gap };
+                for (int i = 0; i < xTargets.Length; i++)
+                {
+                    double dx = Math.Abs(m.Left - xTargets[i]);
+                    if (dx < bestDx)
+                    {
+                        bestDx = dx;
+                        snapX = xTargets[i];
+                        guideX = xLines[i];
+                        if (i == 2) { gapRect = new Rect(o.Right, Math.Max(m.Top, o.Top), gap, Math.Max(20, Math.Min(m.Bottom, o.Bottom) - Math.Max(m.Top, o.Top))); gapLabel = "12 px"; }
+                        else if (i == 3) { gapRect = new Rect(o.Left - gap, Math.Max(m.Top, o.Top), gap, Math.Max(20, Math.Min(m.Bottom, o.Bottom) - Math.Max(m.Top, o.Top))); gapLabel = "12 px"; }
+                        else { gapRect = null; gapLabel = null; }
+                    }
+                }
+
+                // Yatay kenar hizalamaları (Top/Bottom) + 12px boşluk yapışması
+                double[] yTargets = { o.Top, o.Bottom - m.Height, o.Bottom + gap, o.Top - m.Height - gap };
+                double[] yLines   = { o.Top, o.Bottom,            o.Bottom + gap, o.Top - gap };
+                for (int i = 0; i < yTargets.Length; i++)
+                {
+                    double dy = Math.Abs(m.Top - yTargets[i]);
+                    if (dy < bestDy)
+                    {
+                        bestDy = dy;
+                        snapY = yTargets[i];
+                        guideY = yLines[i];
+                    }
+                }
+            }
+
+            if (guideX.HasValue || guideY.HasValue)
+            {
+                if (_snapOverlay == null) _snapOverlay = new SnapGuideOverlay();
+                _snapOverlay.ShowGuides(guideX, guideY, gapRect, gapLabel);
+            }
+            else HideSnapGuides();
+        }
+
+        public void HideSnapGuides()
+        {
+            if (_snapOverlay != null) _snapOverlay.HideGuides();
         }
 
         public void ShowPage(int page)
         {
+            Config.EnsurePages();
+            if (page < 0) page = 0;
+            if (page >= Config.PageCount) page = Config.PageCount - 1;
+            bool changed = Config.CurrentPage != page;
             Config.CurrentPage = page;
             _allHidden = false;
+            ApplyPageVisibility();
+            if (changed && _pageHud != null) _pageHud.PulsePageIndicator();
+            SaveConfig();
+        }
+
+        public int AddPage(string name)
+        {
+            Config.EnsurePages();
+            if (Config.PageCount >= 12) return Config.PageCount - 1;
+            int idx = Config.PageCount;
+            Config.PageCount++;
+            Config.PageNames.Add(string.IsNullOrWhiteSpace(name) ? ("Sayfa " + (idx + 1)) : name.Trim());
+            Config.PageIcons.Add("none");
+            ShowPage(idx);
+            return idx;
+        }
+
+        public void DeletePage(int pageIndex)
+        {
+            Config.EnsurePages();
+            if (Config.PageCount <= 1 || pageIndex < 0 || pageIndex >= Config.PageCount) return;
+
+            int fallbackPage = pageIndex > 0 ? pageIndex - 1 : 0;
+            foreach (var f in Config.Fences)
+            {
+                if (f.Page == pageIndex) f.Page = fallbackPage;
+                else if (f.Page > pageIndex) f.Page--;
+            }
+
+            Config.PageNames.RemoveAt(pageIndex);
+            Config.PageIcons.RemoveAt(pageIndex);
+            Config.PageCount--;
+            if (Config.CurrentPage >= Config.PageCount) Config.CurrentPage = Config.PageCount - 1;
+            else if (Config.CurrentPage > pageIndex) Config.CurrentPage--;
+            else if (Config.CurrentPage == pageIndex) Config.CurrentPage = fallbackPage;
+
             ApplyPageVisibility();
             SaveConfig();
         }
@@ -1399,6 +2062,27 @@ namespace ModernFences
                 ReloadAll();
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Çitler herhangi bir sebeple ekranda görünmez kalırsa, uygulamadan
+        /// çıkmadan hepsini bellekteki düzenden yeniden kurar. Öğelere dokunmaz.
+        /// </summary>
+        public void RebuildAllWindows()
+        {
+            try
+            {
+                Native.InvalidateDesktopCaches();
+                foreach (var w in _windows.ToArray())
+                {
+                    try { w.Close(); } catch (Exception ex) { LogError(ex); }
+                }
+                _windows.Clear();
+                _allHidden = false;
+                foreach (var d in Config.Fences.ToArray()) OpenFence(d);
+                ApplyPageVisibility();
+            }
+            catch (Exception ex) { LogError(ex); }
         }
 
         public void ReloadAll()
@@ -1510,11 +2194,54 @@ namespace ModernFences
         private struct POINT { public int X; public int Y; }
 
         private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KBDLLHOOKSTRUCT
+        {
+            public uint vkCode;
+            public uint scanCode;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")]
+        private static extern bool GetKeyboardState(byte[] lpKeyState);
+        [DllImport("user32.dll")]
+        private static extern int ToUnicode(uint wVirtKey, uint wScanCode, byte[] lpKeyState,
+            [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pwszBuff, int cchBuff, uint wFlags);
+
         private LowLevelMouseProc _mouseProc;
         private IntPtr _mouseHook = IntPtr.Zero;
+        private LowLevelMouseProc _keyProc;
+        private IntPtr _keyHook = IntPtr.Zero;
         private int _lastDownTick;
+        private int _lastDownX;
+        private int _lastDownY;
+        private int _lastWheelTick;
+        private const uint LVM_GETSELECTEDCOUNT = 0x1032;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr hWnd);
+        private const int WH_KEYBOARD_LL = 13;
         private const int WH_MOUSE_LL = 14;
+        private const int WM_KEYDOWN = 0x0100;
         private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_MOUSEWHEEL = 0x020A;
 
         private void InstallMouseHook()
         {
@@ -1537,24 +2264,118 @@ namespace ModernFences
             catch { }
         }
 
+        private void InstallKeyboardHook()
+        {
+            try
+            {
+                if (_keyHook != IntPtr.Zero) return;
+                _keyProc = KeyboardHookProc;
+                _keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, _keyProc,
+                    GetModuleHandle(null), 0);
+            }
+            catch { }
+        }
+
+        private void RemoveKeyboardHook()
+        {
+            try
+            {
+                if (_keyHook != IntPtr.Zero) { UnhookWindowsHookEx(_keyHook); _keyHook = IntPtr.Zero; }
+            }
+            catch { }
+        }
+
         private IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
             try
             {
-                if (nCode >= 0 && wParam.ToInt32() == WM_LBUTTONDOWN && Config.DoubleClickHide)
+                if (nCode >= 0)
                 {
-                    int now = Environment.TickCount;
-                    if (now - _lastDownTick <= (int)GetDoubleClickTime())
+                    int msg = wParam.ToInt32();
+                    if (msg == WM_LBUTTONDOWN && Config.DoubleClickHide)
                     {
-                        _lastDownTick = 0;
-                        if (IsDesktopUnderCursor())
-                            Dispatcher.BeginInvoke(new Action(ToggleHideAll));
+                        var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        int now = Environment.TickCount;
+                        bool sameSpot = Math.Abs(info.pt.X - _lastDownX) <= 8 && Math.Abs(info.pt.Y - _lastDownY) <= 8;
+                        if (now - _lastDownTick <= (int)GetDoubleClickTime() && sameSpot)
+                        {
+                            _lastDownTick = 0;
+                            if (IsDesktopUnderCursor())
+                            {
+                                // İkinci tıklama SysListView32 tarafından işlendikten sonra seçili simge yoksa (yalnızca boşluksa) gizle/göster
+                                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                                {
+                                    if (IsEmptyDesktopUnderCursor()) ToggleHideAll();
+                                }));
+                            }
+                        }
+                        else
+                        {
+                            _lastDownTick = now;
+                            _lastDownX = info.pt.X;
+                            _lastDownY = info.pt.Y;
+                        }
                     }
-                    else _lastDownTick = now;
+                    else if (msg == WM_MOUSEWHEEL && Config.DesktopWheelPages)
+                    {
+                        int now = Environment.TickCount;
+                        if (now - _lastWheelTick >= 220 && IsDesktopUnderCursor())
+                        {
+                            var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                            short delta = (short)((info.mouseData >> 16) & 0xFFFF);
+                            if (delta != 0)
+                            {
+                                _lastWheelTick = now;
+                                Dispatcher.BeginInvoke(new Action(() =>
+                                {
+                                    Config.EnsurePages();
+                                    if (Config.PageCount <= 1) return;
+                                    int step = delta < 0 ? 1 : (Config.PageCount - 1);
+                                    ShowPage((Config.CurrentPage + step) % Config.PageCount);
+                                }));
+                            }
+                        }
+                    }
                 }
             }
             catch { }
             return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        // Masaüstündeyken harf/rakam yazmaya başlayınca (ör. "eska") Spotlight'ı anında açar.
+        private IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                if (nCode >= 0 && wParam.ToInt32() == WM_KEYDOWN && Config.DesktopTypeSearch && !QuickSearchDialog.IsOpen)
+                {
+                    // Yalnızca masaüstü ön plandaysa ve Ctrl/Alt/Win basılı DEĞİLSE
+                    bool modDown = (GetAsyncKeyState(0x11) & 0x8000) != 0  // Ctrl
+                                || (GetAsyncKeyState(0x12) & 0x8000) != 0  // Alt
+                                || (GetAsyncKeyState(0x5B) & 0x8000) != 0  // LWin
+                                || (GetAsyncKeyState(0x5C) & 0x8000) != 0; // RWin
+                    if (!modDown && Native.IsDesktopForeground())
+                    {
+                        var kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                        var ks = new byte[256];
+                        if ((GetAsyncKeyState(0x10) & 0x8000) != 0) ks[0x10] = 0x80; // Shift
+                        var sb = new StringBuilder(4);
+                        int res = ToUnicode(kb.vkCode, kb.scanCode, ks, sb, sb.Capacity, 0);
+                        if (res == 1)
+                        {
+                            char ch = sb[0];
+                            if (char.IsLetterOrDigit(ch))
+                            {
+                                string initial = ch.ToString();
+                                Dispatcher.BeginInvoke(new Action(() => QuickSearchDialog.Show(this, initial)));
+                                return new IntPtr(1);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return CallNextHookEx(_keyHook, nCode, wParam, lParam);
         }
 
         private static bool IsDesktopUnderCursor()
@@ -1567,8 +2388,42 @@ namespace ModernFences
                 var sb = new System.Text.StringBuilder(64);
                 GetClassName(h, sb, sb.Capacity);
                 string cls = sb.ToString();
-                return cls == "SysListView32" || cls == "SHELLDLL_DefView" ||
-                       cls == "Progman" || cls == "WorkerW";
+                if (cls == "SysListView32")
+                {
+                    // Yalnızca masaüstü listesi (ebeveyni SHELLDLL_DefView); normal Dosya Gezgini değil
+                    IntPtr par = GetParent(h);
+                    if (par == IntPtr.Zero) return false;
+                    var psb = new System.Text.StringBuilder(64);
+                    GetClassName(par, psb, psb.Capacity);
+                    return psb.ToString() == "SHELLDLL_DefView";
+                }
+                return cls == "SHELLDLL_DefView" || cls == "Progman" || cls == "WorkerW";
+            }
+            catch { return false; }
+        }
+
+        private static bool IsEmptyDesktopUnderCursor()
+        {
+            try
+            {
+                POINT p;
+                if (!GetCursorPos(out p)) return false;
+                IntPtr h = WindowFromPoint(p);
+                var sb = new System.Text.StringBuilder(64);
+                GetClassName(h, sb, sb.Capacity);
+                string cls = sb.ToString();
+                if (cls == "SysListView32")
+                {
+                    IntPtr par = GetParent(h);
+                    if (par == IntPtr.Zero) return false;
+                    var psb = new System.Text.StringBuilder(64);
+                    GetClassName(par, psb, psb.Capacity);
+                    if (psb.ToString() != "SHELLDLL_DefView") return false;
+                    // Masaüstünde bir klasör/simgeye tıklandıysa seçili öğe sayısı >= 1 olur
+                    int selected = SendMessage(h, LVM_GETSELECTEDCOUNT, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                    return selected == 0;
+                }
+                return cls == "SHELLDLL_DefView" || cls == "Progman" || cls == "WorkerW";
             }
             catch { return false; }
         }
@@ -1580,6 +2435,7 @@ namespace ModernFences
             try
             {
                 if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook);
+                if (_keyHook != IntPtr.Zero) UnhookWindowsHookEx(_keyHook);
                 if (_hotkeySource != null)
                 {
                     UnregisterHotKey(_hotkeySource.Handle, HK_HIDE);
@@ -1587,6 +2443,8 @@ namespace ModernFences
                     UnregisterHotKey(_hotkeySource.Handle, HK_SEARCH);
                     _hotkeySource.Dispose();
                 }
+                if (_pageHud != null) { _pageHud.Close(); _pageHud = null; }
+                if (_snapOverlay != null) { _snapOverlay.Close(); _snapOverlay = null; }
                 if (_desktopWatcher != null) _desktopWatcher.Dispose();
                 if (_tray != null)
                 {
@@ -1610,6 +2468,91 @@ namespace ModernFences
     // =====================================================================
     //  WINDOWS API YARDIMCILARI (buzlu cam + gerçek ikon) — ekstra referans yok
     // =====================================================================
+    /// <summary>
+    /// Çit başlıkları için emoji kullanmadan çizilmiş 24x24 vektör simgeler.
+    /// </summary>
+    internal static class FenceIcons
+    {
+        public struct Def
+        {
+            public string Key;
+            public string Label;
+            public string Data;
+            public Def(string k, string l, string d) { Key = k; Label = l; Data = d; }
+        }
+
+        public static readonly Def[] All =
+        {
+            new Def("none",     "Yok",          ""),
+            new Def("folder",   "Klasör",       "M 3,6.5 C 3,5.4 3.9,4.5 5,4.5 L 9.5,4.5 L 11.5,6.8 L 19,6.8 C 20.1,6.8 21,7.7 21,8.8 L 21,17.5 C 21,18.6 20.1,19.5 19,19.5 L 5,19.5 C 3.9,19.5 3,18.6 3,17.5 Z"),
+            new Def("apps",     "Uygulamalar",  "M 4,4 L 10,4 L 10,10 L 4,10 Z M 14,4 L 20,4 L 20,10 L 14,10 Z M 4,14 L 10,14 L 10,20 L 4,20 Z M 14,14 L 20,14 L 20,20 L 14,20 Z"),
+            new Def("work",     "İş",           "M 3.5,8.5 L 20.5,8.5 L 20.5,19.5 L 3.5,19.5 Z M 8.5,8.5 L 8.5,5.5 L 15.5,5.5 L 15.5,8.5 M 3.5,13 L 20.5,13"),
+            new Def("game",     "Oyun",         "M 6,7.5 L 18,7.5 C 20.2,7.5 21.5,9.5 21.5,12 L 21,16.5 C 20.8,18 19.6,19 18.2,18.5 L 15.5,16 L 8.5,16 L 5.8,18.5 C 4.4,19 3.2,18 3,16.5 L 2.5,12 C 2.5,9.5 3.8,7.5 6,7.5 Z M 7.5,10.5 L 7.5,13.5 M 6,12 L 9,12 M 16.5,11 L 16.5,11.1 M 18.5,12.5 L 18.5,12.6"),
+            new Def("code",     "Kod",          "M 8,7 L 3,12 L 8,17 M 16,7 L 21,12 L 16,17 M 13.5,5 L 10.5,19"),
+            new Def("media",    "Medya",        "M 3.5,5.5 L 20.5,5.5 L 20.5,18.5 L 3.5,18.5 Z M 4.5,16.5 L 9.5,11.5 L 13,15 L 16,12 L 19.5,16.5 M 8.5,9.5 A 1.2,1.2 0 1 0 8.51,9.5 Z"),
+            new Def("music",    "Müzik",        "M 9,17.5 A 2.2,2.2 0 1 0 9.01,17.5 Z M 18,15.5 A 2.2,2.2 0 1 0 18.01,15.5 Z M 11.2,17.5 L 11.2,6.5 L 20.2,4.5 L 20.2,15.5 M 11.2,10.5 L 20.2,8.5"),
+            new Def("docs",     "Belgeler",     "M 6,3.5 L 14,3.5 L 18.5,8 L 18.5,20.5 L 6,20.5 Z M 14,3.5 L 14,8 L 18.5,8 M 9,12.5 L 15.5,12.5 M 9,16 L 15.5,16"),
+            new Def("download", "İndirilenler", "M 12,4 L 12,15.5 M 7.5,11.5 L 12,16 L 16.5,11.5 M 4.5,17.5 L 4.5,19.5 L 19.5,19.5 L 19.5,17.5"),
+            new Def("star",     "Favoriler",    "M 12,3.5 L 14.6,8.8 L 20.5,9.6 L 16.2,13.7 L 17.2,19.5 L 12,16.7 L 6.8,19.5 L 7.8,13.7 L 3.5,9.6 L 9.4,8.8 Z"),
+            new Def("tools",    "Araçlar",      "M 4,7 L 20,7 M 4,12 L 20,12 M 4,17 L 20,17 M 9,5 L 9,9 M 15,10 L 15,14 M 10,15 L 10,19"),
+            new Def("globe",    "İnternet",     "M 12,3.5 A 8.5,8.5 0 1 0 12.01,3.5 Z M 3.5,12 L 20.5,12 M 12,3.5 C 14.8,6.5 14.8,17.5 12,20.5 M 12,3.5 C 9.2,6.5 9.2,17.5 12,20.5")
+        };
+
+        public static string GetData(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) key = "folder";
+            for (int i = 0; i < All.Length; i++)
+                if (string.Equals(All[i].Key, key, StringComparison.OrdinalIgnoreCase))
+                    return All[i].Data;
+            return All[1].Data;
+        }
+
+        public static Geometry GetGeometry(string key)
+        {
+            string data = GetData(key);
+            if (string.IsNullOrEmpty(data)) return null;
+            try
+            {
+                var g = Geometry.Parse(data);
+                if (g.CanFreeze) g.Freeze();
+                return g;
+            }
+            catch { return null; }
+        }
+
+        public static UIElement CreateIconElement(string key, Brush stroke, double size = 14)
+        {
+            var g = GetGeometry(key);
+            if (g == null)
+            {
+                // "Yok" için sade çizgi simgesi
+                var dash = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse("M 5,19 L 19,5"),
+                    Stroke = stroke,
+                    StrokeThickness = 1.8,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round
+                };
+                var c0 = new Canvas { Width = 24, Height = 24 };
+                c0.Children.Add(dash);
+                return new Viewbox { Width = size, Height = size, Child = c0 };
+            }
+            var p = new System.Windows.Shapes.Path
+            {
+                Data = g,
+                Stroke = stroke,
+                StrokeThickness = 1.8,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+            var c = new Canvas { Width = 24, Height = 24 };
+            c.Children.Add(p);
+            return new Viewbox { Width = size, Height = size, Child = c };
+        }
+    }
+
     internal static class Native
     {
         // --- Buzlu cam (blur) ---
@@ -1682,24 +2625,249 @@ namespace ModernFences
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
             int X, int Y, int cx, int cy, uint uFlags);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter, string cls, string title);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TOPMOST = 0x00000008;
         private const int WS_EX_TOOLWINDOW = 0x00000080;  // Alt+Tab'da görünmesin
         private const int WS_EX_NOACTIVATE = 0x08000000;  // öne gelip odağı çalmasın
+        private const uint GW_HWNDPREV = 3;
         private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOACTIVATE = 0x0010;
+        private static readonly uint _currentPid = (uint)Process.GetCurrentProcess().Id;
+
+        /// <summary>
+        /// SHELLDLL_DefView'ı barındıran gerçek masaüstü penceresini (Progman veya WorkerW) bulur.
+        /// </summary>
+        private static IntPtr _hostCache;
+        private static DateTime _hostCacheAt;
+
+        public static void InvalidateDesktopCaches()
+        {
+            _hostCache = IntPtr.Zero;
+            _deskCache = IntPtr.Zero;
+            lock (_slotLock) _slotCache.Clear();
+        }
+
+        public static IntPtr FindDesktopHost()
+        {
+            // Explorer yeniden başlamadıkça bu pencere değişmez; her çağrıda
+            // FindWindowEx ile aramak (saniyede onlarca kez) gereksizdi.
+            if (_hostCache != IntPtr.Zero &&
+                (DateTime.UtcNow - _hostCacheAt).TotalMilliseconds < 2000 &&
+                IsWindow(_hostCache))
+                return _hostCache;
+            try
+            {
+                IntPtr progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
+                if (progman != IntPtr.Zero &&
+                    FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                    return Remember(progman);
+
+                IntPtr worker = IntPtr.Zero;
+                int guard = 0;
+                while (guard++ < 250)
+                {
+                    worker = FindWindowEx(IntPtr.Zero, worker, "WorkerW", null);
+                    if (worker == IntPtr.Zero) break;
+                    if (FindWindowEx(worker, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                        return Remember(worker);
+                }
+                return Remember(progman);
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        private static IntPtr Remember(IntPtr host)
+        {
+            _hostCache = host;
+            _hostCacheAt = DateTime.UtcNow;
+            return host;
+        }
+
+        /// <summary>
+        /// Pencerenin tam masaüstünün ÜSTÜNDE ve tüm diğer uygulamaların (tarayıcı vb.)
+        /// ALTINDA kalması için gereken SetWindowPos(hWndInsertAfter) hedefini hesaplar.
+        /// alreadyInSlot == true ise pencere zaten doğru katmandadır (dokunulmaz).
+        /// </summary>
+        private static readonly object _slotLock = new object();
+        private static readonly Dictionary<IntPtr, SlotInfo> _slotCache = new Dictionary<IntPtr, SlotInfo>();
+
+        private struct SlotInfo
+        {
+            public DateTime At;
+            public IntPtr InsertAfter;
+            public bool AlreadyInSlot;
+        }
+
+        /// <summary>
+        /// Taramanın sonucunu kısa süre saklar. Bu fonksiyon hem 2.5 sn'lik
+        /// bekçiden hem de WM_WINDOWPOSCHANGING'den çağrılıyor; bekçinin kendi
+        /// SetWindowPos çağrısı da WM_WINDOWPOSCHANGING doğurduğu için aynı
+        /// tarama arka arkaya iki kez yapılıyordu. Boyutlandırma sırasında ise
+        /// her fare hareketinde yeniden taranıyordu. Mantık aynı, yalnız tekrar
+        /// eden taramalar atlanıyor.
+        /// </summary>
+        public static IntPtr GetDesktopInsertAfter(IntPtr hwnd, out bool alreadyInSlot)
+        {
+            var now = DateTime.UtcNow;
+            lock (_slotLock)
+            {
+                SlotInfo hit;
+                if (_slotCache.TryGetValue(hwnd, out hit) &&
+                    (now - hit.At).TotalMilliseconds < 300)
+                {
+                    alreadyInSlot = hit.AlreadyInSlot;
+                    return hit.InsertAfter;
+                }
+                if (_slotCache.Count > 64) _slotCache.Clear();
+            }
+            bool slot;
+            IntPtr res = ComputeDesktopInsertAfter(hwnd, out slot);
+            lock (_slotLock)
+                _slotCache[hwnd] = new SlotInfo { At = now, InsertAfter = res, AlreadyInSlot = slot };
+            alreadyInSlot = slot;
+            return res;
+        }
+
+        /// <summary>
+        /// Pencere listesini BİR kez tarar: hem SetWindowPos hedefini, hem de
+        /// kendi pencerelerimizden hangilerinin zaten doğru katmanda olduğunu
+        /// döndürür. Eskiden aynı tarama her çit için ayrı ayrı yapılıyordu.
+        /// Mantık ComputeDesktopInsertAfter ile birebir aynı.
+        /// </summary>
+        public static IntPtr ScanDesktopSlot(out List<IntPtr> inSlot)
+        {
+            var mine = new List<IntPtr>();
+            inSlot = mine;
+            IntPtr target = HWND_NOTOPMOST;
+            try
+            {
+                IntPtr desk = FindDesktopHost();
+                if (desk == IntPtr.Zero) return HWND_BOTTOM;
+
+                IntPtr cur = GetWindow(desk, GW_HWNDPREV);
+                var sb = new System.Text.StringBuilder(64);
+                int guard = 0;
+                while (cur != IntPtr.Zero && guard++ < 3000)
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(cur, out pid);
+                    if (pid == _currentPid)
+                    {
+                        mine.Add(cur);
+                        cur = GetWindow(cur, GW_HWNDPREV);
+                        continue;
+                    }
+
+                    int ex = GetWindowLong(cur, GWL_EXSTYLE);
+                    if ((ex & WS_EX_TOPMOST) != 0) { target = HWND_NOTOPMOST; break; }
+
+                    sb.Length = 0;
+                    GetClassName(cur, sb, sb.Capacity);
+                    if (IsDesktopClass(sb.ToString()))
+                    {
+                        // Üstünde masaüstü penceresi olan kendi pencerelerimiz
+                        // aslında masaüstünün ALTINDA kalmış: yerinde sayılmaz.
+                        mine.Clear();
+                        cur = GetWindow(cur, GW_HWNDPREV);
+                        continue;
+                    }
+
+                    target = cur;   // en alttaki yabancı normal pencere
+                    break;
+                }
+            }
+            catch { return HWND_BOTTOM; }
+
+            // Taze sonucu per-hwnd önbelleğe de yaz: hemen ardından gelen
+            // WM_WINDOWPOSCHANGING aynı taramayı tekrarlamasın.
+            var now = DateTime.UtcNow;
+            lock (_slotLock)
+            {
+                foreach (var h in mine)
+                    _slotCache[h] = new SlotInfo { At = now, InsertAfter = target, AlreadyInSlot = true };
+            }
+            return target;
+        }
+
+        public static void PlaceAt(IntPtr hwnd, IntPtr insertAfter)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero) return;
+                SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            catch { }
+        }
+
+        private static IntPtr ComputeDesktopInsertAfter(IntPtr hwnd, out bool alreadyInSlot)
+        {
+            alreadyInSlot = false;
+            try
+            {
+                IntPtr desk = FindDesktopHost();
+                if (desk == IntPtr.Zero) return HWND_BOTTOM;
+
+                IntPtr cur = GetWindow(desk, GW_HWNDPREV);
+                var sb = new System.Text.StringBuilder(64);
+                int guard = 0;
+                while (cur != IntPtr.Zero && guard++ < 3000)
+                {
+                    if (cur == hwnd)
+                    {
+                        alreadyInSlot = true;
+                        cur = GetWindow(cur, GW_HWNDPREV);
+                        continue;
+                    }
+
+                    uint pid;
+                    GetWindowThreadProcessId(cur, out pid);
+                    if (pid == _currentPid)
+                    {
+                        cur = GetWindow(cur, GW_HWNDPREV);
+                        continue;
+                    }
+
+                    int ex = GetWindowLong(cur, GWL_EXSTYLE);
+                    if ((ex & WS_EX_TOPMOST) != 0)
+                        return HWND_NOTOPMOST;
+
+                    sb.Length = 0;
+                    GetClassName(cur, sb, sb.Capacity);
+                    if (IsDesktopClass(sb.ToString()))
+                    {
+                        alreadyInSlot = false;
+                        cur = GetWindow(cur, GW_HWNDPREV);
+                        continue;
+                    }
+
+                    // İlk yabancı normal pencere (en alttaki açık uygulama) bulundu:
+                    // hwnd bunun hemen ALTINA yerleştiğinde tüm uygulamaların altında,
+                    // masaüstünün ise hemen üstünde kalır.
+                    return cur;
+                }
+                return HWND_NOTOPMOST;
+            }
+            catch { return HWND_BOTTOM; }
+        }
 
         public static void MakeDesktopWidget(IntPtr hwnd)
         {
             try
             {
-                // TOOLWINDOW: Alt+Tab'da görünmez. (NOACTIVATE eklemiyoruz;
-                // sürükleme/tıklama sorunsuz kalsın. Alta itmeyi WM_WINDOWPOSCHANGING yapıyor.)
+                // TOOLWINDOW: Alt+Tab'da görünmez.
                 int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
                 SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
-                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                PlaceAboveDesktop(hwnd);
             }
             catch { }
         }
@@ -1717,27 +2885,12 @@ namespace ModernFences
         {
             TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
 
-            // Buzlu cam: AccentPolicy. DWM'in Mica/Akrilik arka planı (
-            // DWMWA_SYSTEMBACKDROP_TYPE) en alta sabitlenmiş, WS_EX_TOOLWINDOW
-            // bir pencerede çizilmiyor; bu yol hem Windows 10'da hem 11'de çalışır.
-            int accentUsed = IsWin11 ? ACCENT_ENABLE_ACRYLICBLURBEHIND : ACCENT_ENABLE_BLURBEHIND;
-            glass = EnableAccentBlur(hwnd, accentUsed);
-            if (!glass && accentUsed != ACCENT_ENABLE_BLURBEHIND)
-            {
-                accentUsed = ACCENT_ENABLE_BLURBEHIND;
-                glass = EnableAccentBlur(hwnd, accentUsed);
-            }
-
-            if (glass)
-            {
-                // İstemci alanının tamamı cam olsun.
-                try
-                {
-                    var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-                    DwmExtendFrameIntoClientArea(hwnd, ref m);
-                }
-                catch { }
-            }
+            // Buzlu camı doğrudan kendi bulanık duvar kâğıdı katmanımız (WallLayer)
+            // çizdiği için DWM ACCENT_ENABLE_ACRYLICBLURBEHIND çağrılmaz: Windows 11'de
+            // Acrylic sürükleme sırasında takılmaya ve DWM kompozisyonunun anlık siyaha/opaka
+            // düşmesine yol açıyor. Yalnızca DWM yuvarlak köşe ve koyu tema uygulanır.
+            int accentUsed = 0;
+            glass = true;
 
             // Köşeler: DWM yalnızca üç durum sunar, ama kırpması kenar
             // yumuşatmalı. Kullanıcının px değeri bu üçüne eşlenir.
@@ -1919,6 +3072,9 @@ namespace ModernFences
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder cls, int max);
 
@@ -1992,14 +3148,19 @@ namespace ModernFences
             catch { return false; }
         }
 
-        /// <summary>Pencereyi masaüstünün hemen üstüne yerleştirir.</summary>
+        /// <summary>
+        /// Pencereyi tam masaüstünün üstüne ve tüm açık uygulamaların altına yerleştirir.
+        /// Zaten doğru katmandaysa SetWindowPos çağırmaz (titreme/kaybolma olmaz).
+        /// </summary>
         public static void PlaceAboveDesktop(IntPtr hwnd)
         {
             try
             {
-                IntPtr desk = GetTopDesktopWindow();
-                if (desk == IntPtr.Zero || desk == hwnd) return;
-                SetWindowPos(hwnd, desk, 0, 0, 0, 0,
+                if (hwnd == IntPtr.Zero) return;
+                bool alreadyInSlot;
+                IntPtr insertAfter = GetDesktopInsertAfter(hwnd, out alreadyInSlot);
+                if (alreadyInSlot) return;
+                SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             catch { }
@@ -2185,6 +3346,169 @@ namespace ModernFences
             catch { return GetIconSource(path); }
         }
 
+        // ---- Geri Dönüşüm Kutusu (Shell CLSID + Sürükle-Bırak + Boşaltma) ----
+        public const string RecycleBinClsid = "{645FF040-5081-101B-9F08-00AA002F954E}";
+        public const string RecycleBinFolderName = "Geri Dönüşüm Kutusu.{645FF040-5081-101B-9F08-00AA002F954E}";
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetFolderLocation(IntPtr hwndOwner, int nFolder, IntPtr hToken, uint dwReserved, out IntPtr ppidl);
+        [DllImport("shell32.dll")]
+        private static extern IntPtr ILCombine(IntPtr pidl1, IntPtr pidl2);
+        [DllImport("shell32.dll")]
+        private static extern bool ILIsEqual(IntPtr pidl1, IntPtr pidl2);
+        [DllImport("shell32.dll")]
+        private static extern void ILFree(IntPtr pidl);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SHFILEOPSTRUCT
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            public int fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHFileOperation(ref SHFILEOPSTRUCT lpFileOp);
+
+        public static bool IsRecycleBinEntry(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            return name != null && name.EndsWith("." + RecycleBinClsid, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string DisplayItemName(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            if (IsRecycleBinEntry(path)) return "Geri Dönüşüm Kutusu";
+            string name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrEmpty(name)) return path;
+            int dotBrace = name.IndexOf(".{", StringComparison.Ordinal);
+            if (dotBrace > 0 && name.EndsWith("}", StringComparison.Ordinal))
+                return name.Substring(0, dotBrace);
+            return name;
+        }
+
+        public static bool IsRecycleBinDrop(IDataObject data)
+        {
+            if (data == null) return false;
+            try
+            {
+                if (!data.GetDataPresent("Shell IDList Array")) return false;
+                var ms = data.GetData("Shell IDList Array") as MemoryStream;
+                if (ms == null || ms.Length < 12) return false;
+                byte[] buf = ms.ToArray();
+                uint cidl = BitConverter.ToUInt32(buf, 0);
+                if (cidl == 0 || buf.Length < 8 + cidl * 4) return false;
+                uint parentOff = BitConverter.ToUInt32(buf, 4);
+                if (parentOff >= buf.Length) return false;
+
+                IntPtr binPidl = IntPtr.Zero;
+                if (SHGetFolderLocation(IntPtr.Zero, 0x000A, IntPtr.Zero, 0, out binPidl) != 0 || binPidl == IntPtr.Zero)
+                    return false;
+
+                var handle = GCHandle.Alloc(buf, GCHandleType.Pinned);
+                try
+                {
+                    IntPtr basePtr = handle.AddrOfPinnedObject();
+                    IntPtr parentPtr = IntPtr.Add(basePtr, (int)parentOff);
+                    for (uint i = 0; i < cidl; i++)
+                    {
+                        uint itemOff = BitConverter.ToUInt32(buf, (int)(8 + i * 4));
+                        if (itemOff >= buf.Length) continue;
+                        IntPtr itemPtr = IntPtr.Add(basePtr, (int)itemOff);
+                        IntPtr fullPidl = ILCombine(parentPtr, itemPtr);
+                        if (fullPidl != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                if (ILIsEqual(fullPidl, binPidl)) return true;
+                            }
+                            finally { ILFree(fullPidl); }
+                        }
+                    }
+                }
+                finally
+                {
+                    handle.Free();
+                    ILFree(binPidl);
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void SetDesktopRecycleBinHidden(bool hidden)
+        {
+            try
+            {
+                int val = hidden ? 1 : 0;
+                string[] subkeys =
+                {
+                    @"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel",
+                    @"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu"
+                };
+                foreach (var sk in subkeys)
+                {
+                    using (var key = Registry.CurrentUser.CreateSubKey(sk))
+                    {
+                        if (key != null) key.SetValue(RecycleBinClsid, val, RegistryValueKind.DWord);
+                    }
+                }
+                SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+                IntPtr host = FindDesktopHost();
+                if (host != IntPtr.Zero)
+                {
+                    IntPtr defView = FindWindowEx(host, IntPtr.Zero, "SHELLDLL_DefView", null);
+                    if (defView != IntPtr.Zero)
+                        PostMessage(defView, 0x0111, (IntPtr)0x7103, IntPtr.Zero);
+                }
+            }
+            catch { }
+        }
+
+        public static void EmptyRecycleBin(IntPtr hwnd)
+        {
+            try
+            {
+                SHEmptyRecycleBin(hwnd, null, 0);
+                ClearIconCache();
+            }
+            catch { }
+        }
+
+        public static bool SendToRecycleBin(params string[] paths)
+        {
+            if (paths == null || paths.Length == 0) return false;
+            try
+            {
+                var list = new List<string>();
+                foreach (var p in paths)
+                    if (!string.IsNullOrWhiteSpace(p) && !IsRecycleBinEntry(p)) list.Add(p);
+                if (list.Count == 0) return false;
+                string from = string.Join("\0", list.ToArray()) + "\0\0";
+                var op = new SHFILEOPSTRUCT
+                {
+                    wFunc = 0x0003, // FO_DELETE
+                    pFrom = from,
+                    fFlags = 0x0040 | 0x0010 // FOF_ALLOWUNDO | FOF_NOCONFIRMATION
+                };
+                int res = SHFileOperation(ref op);
+                ClearIconCache();
+                return res == 0 && op.fAnyOperationsAborted == 0;
+            }
+            catch { return false; }
+        }
+
         // ---- Klasör seçme penceresi (SHBrowseForFolder) ----
         [DllImport("shell32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SHBrowseForFolder(ref BROWSEINFO lpbi);
@@ -2247,6 +3571,7 @@ namespace ModernFences
             w.Background = Brushes.Transparent;
             w.ResizeMode = ResizeMode.NoResize;
             w.ShowInTaskbar = false;
+            w.Foreground = Brushes.White;
 
             // Koyu denetim stilleri yalnızca bu pencereye bağlanır: anahtarsız
             // oldukları için uygulama çapında birleştirilselerdi çitlerin
@@ -2324,11 +3649,36 @@ namespace ModernFences
             Grid.SetRowSpan(topGlow, 2);
             grid.Children.Add(topGlow);
 
+            System.Windows.Documents.TextElement.SetForeground(root, Brushes.White);
+            System.Windows.Documents.TextElement.SetFontSize(root, 13);
             root.Child = grid;
             w.Content = root;
 
             // Sistem kapatma düğmesi yok: Esc her zaman kapatabilsin.
             w.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) w.Close(); };
+            w.Loaded += (s, e) =>
+            {
+                try
+                {
+                    var tt = new TranslateTransform(0, 6);
+                    root.RenderTransform = tt;
+                    var op = new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(140)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    op.Completed += (s2, e2) => { root.BeginAnimation(UIElement.OpacityProperty, null); root.Opacity = 1.0; };
+                    var sl = new DoubleAnimation(6.0, 0.0, new Duration(TimeSpan.FromMilliseconds(150)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    sl.Completed += (s2, e2) => { tt.BeginAnimation(TranslateTransform.YProperty, null); tt.Y = 0; };
+                    root.BeginAnimation(UIElement.OpacityProperty, op);
+                    tt.BeginAnimation(TranslateTransform.YProperty, sl);
+                }
+                catch { }
+            };
 
             w.SourceInitialized += (s, e) =>
             {
@@ -2343,23 +3693,39 @@ namespace ModernFences
                     if (src != null && src.CompositionTarget != null)
                         src.CompositionTarget.BackgroundColor = Colors.Black;
 
-                    // Zemin: çitlerle aynı bulanık duvar kâğıdı.
-                    var img = App.BlurredWallpaper;
-                    if (img == null)
+                    // Zemin: çitlerle aynı bulanık duvar kâğıdı (SizeToContent.Height ile NaN güvenli).
+                    Action refreshBg = () =>
                     {
-                        root.Background = new SolidColorBrush(Color.FromRgb(0x12, 0x16, 0x1E));
-                        return;
-                    }
-                    double k = App.WallScale;
-                    root.Background = new ImageBrush(img)
-                    {
-                        Stretch = Stretch.Fill,
-                        ViewboxUnits = BrushMappingMode.Absolute,
-                        ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
-                        Viewport = new Rect(0, 0, 1, 1),
-                        Viewbox = new Rect((w.Left - App.WallLeft) * k, (w.Top - App.WallTop) * k,
-                                           Math.Max(1, w.Width * k), Math.Max(1, w.Height * k))
+                        var img = App.BlurredWallpaper;
+                        if (img == null)
+                        {
+                            root.Background = new SolidColorBrush(Color.FromRgb(0x12, 0x16, 0x1E));
+                            return;
+                        }
+                        double k = App.WallScale > 0 ? App.WallScale : 1.0;
+                        double lx = double.IsNaN(w.Left) ? 0 : w.Left;
+                        double ty = double.IsNaN(w.Top) ? 0 : w.Top;
+                        double rw = w.ActualWidth > 1 ? w.ActualWidth : (double.IsNaN(w.Width) ? 400 : w.Width);
+                        double rh = w.ActualHeight > 1 ? w.ActualHeight : (double.IsNaN(w.Height) ? 220 : w.Height);
+                        var vb = new Rect((lx - App.WallLeft) * k, (ty - App.WallTop) * k,
+                                          Math.Max(1, rw * k), Math.Max(1, rh * k));
+                        var ib = root.Background as ImageBrush;
+                        if (ib == null || !ReferenceEquals(ib.ImageSource, img))
+                        {
+                            root.Background = new ImageBrush(img)
+                            {
+                                Stretch = Stretch.Fill,
+                                ViewboxUnits = BrushMappingMode.Absolute,
+                                ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                                Viewport = new Rect(0, 0, 1, 1),
+                                Viewbox = vb
+                            };
+                        }
+                        else ib.Viewbox = vb;
                     };
+                    refreshBg();
+                    w.SizeChanged += (s2, e2) => refreshBg();
+                    w.LocationChanged += (s2, e2) => refreshBg();
                 }
                 catch (Exception ex) { App.LogError(ex); }
             };
@@ -2376,15 +3742,23 @@ namespace ModernFences
             var w = new Window
             {
                 Title = title,
-                Width = 360,
-                Height = 170,
+                Width = 410,
+                SizeToContent = SizeToContent.Height,
+                MinHeight = 195,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
                 ResizeMode = ResizeMode.NoResize,
                 WindowStyle = WindowStyle.ToolWindow
             };
 
-            var panel = new StackPanel { Margin = new Thickness(14) };
-            panel.Children.Add(new TextBlock { Text = prompt, Margin = new Thickness(0, 0, 0, 8) });
+            var panel = new StackPanel { Margin = new Thickness(16, 12, 16, 16) };
+            panel.Children.Add(new TextBlock
+            {
+                Text = prompt,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9)),
+                FontSize = 13.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
             var tb = new TextBox { Text = def ?? "" };
             panel.Children.Add(tb);
 
@@ -2392,10 +3766,10 @@ namespace ModernFences
             {
                 Orientation = Orientation.Horizontal,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0)
+                Margin = new Thickness(0, 16, 0, 0)
             };
-            var ok = new Button { Content = "Tamam", Width = 75, Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
-            var cancel = new Button { Content = "İptal", Width = 75, IsCancel = true };
+            var ok = new Button { Content = "Tamam", MinWidth = 88, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+            var cancel = new Button { Content = "İptal", MinWidth = 88, Padding = new Thickness(14, 6, 14, 6), IsCancel = true };
             btns.Children.Add(ok);
             btns.Children.Add(cancel);
             panel.Children.Add(btns);
@@ -2528,17 +3902,32 @@ namespace ModernFences
             Grid.SetRowSpan(miniGlow, 2);
             miniGrid.Children.Add(miniGlow);
 
+            var miniHeaderRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 10, 0)
+            };
+            var miniIconHost = new Border
+            {
+                Width = 16,
+                Height = 16,
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
             var miniTitle = new TextBlock
             {
                 Text = string.IsNullOrEmpty(d.Title) ? "Masaüstü Çiti" : d.Title,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Brushes.White,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 10, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetRow(miniTitle, 0);
-            miniGrid.Children.Add(miniTitle);
+            miniHeaderRow.Children.Add(miniIconHost);
+            miniHeaderRow.Children.Add(miniTitle);
+            Grid.SetRow(miniHeaderRow, 0);
+            miniGrid.Children.Add(miniHeaderRow);
 
             var miniIcons = new StackPanel
             {
@@ -2585,20 +3974,6 @@ namespace ModernFences
             previewStage.Child = miniFence;
             ((StackPanel)previewCard.Child).Children.Add(previewStage);
 
-            // Cam zemininin durumu her zaman yazılır: ekranı göremediğimiz
-            // için tek bir ayar ekranı görüntüsü sorunu anlatabilsin.
-            bool glassReady = App.BlurredWallpaper != null;
-            ((StackPanel)previewCard.Child).Children.Add(new TextBlock
-            {
-                Text = (glassReady ? "Cam zemini hazır — " : "Cam zemini KURULAMADI — ")
-                       + App.WallDiagnostics,
-                FontSize = 10.5,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(2, 8, 2, 0),
-                Foreground = new SolidColorBrush(glassReady
-                    ? Color.FromArgb(0x7A, 0xFF, 0xFF, 0xFF)
-                    : Color.FromRgb(0xFB, 0xBF, 0x24))
-            });
             pageAppearance.Children.Add(previewCard);
 
             // Renk Paleti & Cam Tonu Kartı
@@ -2633,6 +4008,118 @@ namespace ModernFences
                 presetRow.Children.Add(sw);
             }
             colorStack.Children.Add(presetRow);
+
+            // Çite özel üst vurgu rengi seçici
+            colorStack.Children.Add(new TextBlock
+            {
+                Text = "Üst vurgu rengi",
+                FontSize = 12.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xD4, 0xE2, 0xE8, 0xF0)),
+                Margin = new Thickness(0, 2, 0, 5)
+            });
+            var accentRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            string[] accentHexes = { "#38BDF8", "#34D399", "#A78BFA", "#F59E0B", "#FB7185", "#E2E8F0" };
+            string[] accentNames = { "Elektrik Mavisi", "Zümrüt", "Mor", "Kehribar", "Mercan", "Buz Beyazı" };
+            Action updateAccentPreview = () =>
+            {
+                Color ac = Color.FromRgb(0x38, 0xBD, 0xF8);
+                try { if (!string.IsNullOrWhiteSpace(d.AccentHex)) ac = (Color)ColorConverter.ConvertFromString(d.AccentHex); } catch { }
+                var lg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+                lg.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, ac.R, ac.G, ac.B), 0.0));
+                lg.GradientStops.Add(new GradientStop(Color.FromArgb(0xCC, ac.R, ac.G, ac.B), 0.5));
+                lg.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, ac.R, ac.G, ac.B), 1.0));
+                miniGlow.Background = lg;
+
+                string ik = string.IsNullOrWhiteSpace(d.IconKey) ? "folder" : d.IconKey;
+                if (ik == "none")
+                {
+                    miniIconHost.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    miniIconHost.Visibility = Visibility.Visible;
+                    miniIconHost.Background = new SolidColorBrush(Color.FromArgb(0x2E, ac.R, ac.G, ac.B));
+                    miniIconHost.Child = FenceIcons.CreateIconElement(ik, new SolidColorBrush(ac), 10);
+                }
+            };
+            updateAccentPreview();
+            for (int ai = 0; ai < accentHexes.Length; ai++)
+            {
+                string hx = accentHexes[ai];
+                var acBtn = new Button
+                {
+                    Width = 28,
+                    Height = 28,
+                    MinHeight = 28,
+                    Padding = new Thickness(0),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    ToolTip = accentNames[ai],
+                    Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hx))
+                };
+                acBtn.Click += (s, e) =>
+                {
+                    d.AccentHex = hx;
+                    updateAccentPreview();
+                    apply();
+                };
+                accentRow.Children.Add(acBtn);
+            }
+            colorStack.Children.Add(accentRow);
+
+            // Çit başlık simgesi seçici (vektör çizim, emoji yok)
+            colorStack.Children.Add(new TextBlock
+            {
+                Text = "Çit Simgesi",
+                FontSize = 12.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xD4, 0xE2, 0xE8, 0xF0)),
+                Margin = new Thickness(0, 2, 0, 6)
+            });
+            var iconGrid = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var iconBtns = new List<Button>();
+            Action refreshIconSelection = () =>
+            {
+                string curKey = string.IsNullOrWhiteSpace(d.IconKey) ? "folder" : d.IconKey;
+                for (int j = 0; j < iconBtns.Count; j++)
+                {
+                    bool sel = string.Equals((string)iconBtns[j].Tag, curKey, StringComparison.OrdinalIgnoreCase);
+                    iconBtns[j].BorderBrush = sel
+                        ? new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8))
+                        : new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+                    iconBtns[j].Background = sel
+                        ? new SolidColorBrush(Color.FromArgb(0x30, 0x38, 0xBD, 0xF8))
+                        : new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+                }
+            };
+            for (int ii = 0; ii < FenceIcons.All.Length; ii++)
+            {
+                var def = FenceIcons.All[ii];
+                var ib = new Button
+                {
+                    Width = 36,
+                    Height = 36,
+                    MinHeight = 36,
+                    Padding = new Thickness(0),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    Tag = def.Key,
+                    ToolTip = def.Label,
+                    BorderThickness = new Thickness(1),
+                    Content = FenceIcons.CreateIconElement(
+                        def.Key,
+                        new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9)),
+                        18)
+                };
+                ib.Click += (s, e) =>
+                {
+                    d.IconKey = def.Key;
+                    refreshIconSelection();
+                    updateAccentPreview();
+                    apply();
+                };
+                iconBtns.Add(ib);
+                iconGrid.Children.Add(ib);
+            }
+            refreshIconSelection();
+            colorStack.Children.Add(iconGrid);
 
             TextBlock aVal, rVal, gVal, bVal;
             colorStack.Children.Add(Row("Cam tonu (sol: berrak)", a, out aVal));
@@ -2680,9 +4167,16 @@ namespace ModernFences
             {
                 Content = "Kompakt liste görünümü (boyut ve tarih ile)",
                 IsChecked = d.ListView,
-                Margin = new Thickness(0, 2, 0, 10)
+                Margin = new Thickness(0, 2, 0, 8)
             };
             viewStack.Children.Add(listChk);
+            var filterChk = new CheckBox
+            {
+                Content = "Çit içi hızlı filtre çubuğunu göster",
+                IsChecked = d.ShowFilter,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            viewStack.Children.Add(filterChk);
             viewStack.Children.Add(new TextBlock
             {
                 Text = "Sıralama yöntemi",
@@ -2785,6 +4279,7 @@ namespace ModernFences
                 d.IconTint = tintChk.IsChecked == true;
                 d.IconFade = (int)fade.Value;
                 d.ListView = listChk.IsChecked == true;
+                d.ShowFilter = filterChk.IsChecked == true;
 
                 // Değer rozetlerini güncelle
                 aVal.Text = (int)Math.Round(d.A * 100.0 / 255.0) + "%";
@@ -2830,6 +4325,8 @@ namespace ModernFences
             tintChk.Unchecked += (s, e) => update();
             listChk.Checked += (s, e) => update();
             listChk.Unchecked += (s, e) => update();
+            filterChk.Checked += (s, e) => update();
+            filterChk.Unchecked += (s, e) => update();
 
             DialogChrome.Apply(w, w.Title, rootGrid);
             // DialogDark yüklendikten sonra stilleri bağla
@@ -2958,8 +4455,9 @@ namespace ModernFences
             var w = new Window
             {
                 Title = "Otomatik Kurallar",
-                Width = 430,
-                Height = 490,
+                Width = 490,
+                SizeToContent = SizeToContent.Height,
+                MinHeight = 460,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
                 ResizeMode = ResizeMode.NoResize,
                 WindowStyle = WindowStyle.ToolWindow,
@@ -2967,12 +4465,14 @@ namespace ModernFences
                 Owner = owner
             };
 
-            var panel = new StackPanel { Margin = new Thickness(14) };
+            var panel = new StackPanel { Margin = new Thickness(16, 12, 16, 16) };
             panel.Children.Add(new TextBlock
             {
                 Text = "Masaüstüne YENİ düşen dosyalar, uzantısına göre seçtiğin çite otomatik taşınır.",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0)),
+                FontSize = 13,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 8)
+                Margin = new Thickness(0, 0, 0, 10)
             });
 
             var list = new ListBox { Height = 170 };
@@ -3022,15 +4522,15 @@ namespace ModernFences
             });
 
             var addRow = new StackPanel { Orientation = Orientation.Horizontal };
-            var extBox = new TextBox { Width = 70, Text = ".png", ToolTip = "Uzantı (örn .png) — boş bırakılabilir", VerticalAlignment = VerticalAlignment.Center };
-            var patBox = new TextBox { Width = 90, Text = "", ToolTip = "Ad kalıbı (örn ekran*) — boş bırakılabilir", Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            var fenceCombo = new ComboBox { Width = 150, Margin = new Thickness(6, 0, 0, 0) };
+            var extBox = new TextBox { Width = 72, Text = ".png", ToolTip = "Uzantı (örn .png) — boş bırakılabilir", VerticalAlignment = VerticalAlignment.Center };
+            var patBox = new TextBox { Width = 96, Text = "", ToolTip = "Ad kalıbı (örn ekran*) — boş bırakılabilir", Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var fenceCombo = new ComboBox { Width = 172, Margin = new Thickness(6, 0, 0, 0) };
             foreach (var f in app.Config.Fences)
                 if (string.IsNullOrEmpty(f.PortalPath))
                     fenceCombo.Items.Add(new ComboBoxItem { Content = f.Title, Tag = f.Id });
             if (fenceCombo.Items.Count > 0) fenceCombo.SelectedIndex = 0;
 
-            var add = new Button { Content = "Ekle", Width = 60, Margin = new Thickness(6, 0, 0, 0) };
+            var add = new Button { Content = "Ekle", MinWidth = 74, Margin = new Thickness(6, 0, 0, 0) };
             add.Click += (s, e) =>
             {
                 string ext = extBox.Text.Trim();
@@ -3092,20 +4592,23 @@ namespace ModernFences
         {
             var w = new Window
             {
-                Title = "Anlık Görüntüler",
-                Width = 380,
-                Height = 380,
+                Title = "Düzen Yedekleri",
+                Width = 430,
+                SizeToContent = SizeToContent.Height,
+                MinHeight = 390,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
                 ResizeMode = ResizeMode.NoResize,
                 WindowStyle = WindowStyle.ToolWindow,
                 Topmost = true
             };
-            var panel = new StackPanel { Margin = new Thickness(14) };
+            var panel = new StackPanel { Margin = new Thickness(16, 12, 16, 16) };
             panel.Children.Add(new TextBlock
             {
                 Text = "Masaüstü düzeninin fotoğrafını al; bir şey bozulursa geri yükle.",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0)),
+                FontSize = 13,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 8)
+                Margin = new Thickness(0, 0, 0, 10)
             });
 
             var list = new ListBox { Height = 160 };
@@ -3117,9 +4620,9 @@ namespace ModernFences
             refresh();
             panel.Children.Add(list);
 
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-            var nameBox = new TextBox { Width = 150, Text = "düzen1", VerticalAlignment = VerticalAlignment.Center };
-            var save = new Button { Content = "Kaydet", Width = 80, Margin = new Thickness(8, 0, 0, 0) };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+            var nameBox = new TextBox { Width = 230, Text = "düzen1", VerticalAlignment = VerticalAlignment.Center };
+            var save = new Button { Content = "Kaydet", MinWidth = 92, Margin = new Thickness(8, 0, 0, 0) };
             save.Click += (s, e) =>
             {
                 string nm = SafeName(nameBox.Text.Trim());
@@ -3132,7 +4635,7 @@ namespace ModernFences
             panel.Children.Add(row);
 
             var row2 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-            var restore = new Button { Content = "Geri Yükle", Width = 100 };
+            var restore = new Button { Content = "Geri Yükle", MinWidth = 112 };
             restore.Click += (s, e) =>
             {
                 if (list.SelectedItem != null)
@@ -3141,7 +4644,7 @@ namespace ModernFences
                     w.Close();
                 }
             };
-            var del = new Button { Content = "Sil", Width = 70, Margin = new Thickness(8, 0, 0, 0) };
+            var del = new Button { Content = "Sil", MinWidth = 78, Margin = new Thickness(8, 0, 0, 0) };
             del.Click += (s, e) =>
             {
                 if (list.SelectedItem != null) { app.DeleteSnapshot((string)list.SelectedItem); refresh(); }
@@ -3153,7 +4656,7 @@ namespace ModernFences
             var close = new Button
             {
                 Content = "Kapat",
-                Width = 80,
+                MinWidth = 88,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 14, 0, 0),
                 IsCancel = true
@@ -3172,7 +4675,7 @@ namespace ModernFences
     }
 
     // =====================================================================
-    //  HIZLI ARAMA ÇUBUĞU (SPOTLIGHT — Ctrl + Alt + Space)
+    //  HIZLI ARAMA ÇUBUĞU (SPOTLIGHT — Ctrl + Alt + Space & Masaüstünde Yaz-Bul)
     // =====================================================================
     internal static class QuickSearchDialog
     {
@@ -3180,12 +4683,25 @@ namespace ModernFences
         {
             public string Name;
             public string FullPath;
+            public string DisplayPath;
             public string FenceTitle;
+            public bool IsDir;
+            public int Page;
         }
 
         private static Window _open;
+        public static bool IsOpen { get { return _open != null; } }
 
-        public static void Show(App app)
+        private static string FoldTurkish(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.ToLowerInvariant()
+                .Replace('ı', 'i').Replace('İ', 'i')
+                .Replace('ğ', 'g').Replace('ü', 'u')
+                .Replace('ş', 's').Replace('ö', 'o').Replace('ç', 'c');
+        }
+
+        public static void Show(App app, string initialQuery = "")
         {
             if (_open != null)
             {
@@ -3193,28 +4709,52 @@ namespace ModernFences
                 return;
             }
 
-            // Tüm çitlerdeki öğeleri topla (hem normal depolar hem portallar)
-            var all = new List<SearchEntry>();
+            // Dizin artık düzenli aralıklarla değil, yalnızca burada tazeleniyor.
+            app.EnsureSearchIndexFresh();
+
+            // Önce arka plandaki derin ağ/portal dizinini al; boşsa anında 1. seviyeyi tara.
+            var indexed = app.GetSearchIndexSnapshot();
+            var all = new List<SearchEntry>(indexed.Count + 64);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var x in indexed)
+            {
+                if (seen.Add(x.FullPath))
+                    all.Add(new SearchEntry
+                    {
+                        Name = x.Name,
+                        FullPath = x.FullPath,
+                        DisplayPath = x.DisplayPath,
+                        FenceTitle = x.FenceTitle,
+                        IsDir = x.IsDir,
+                        Page = x.Page
+                    });
+            }
+
+            // Yerel çitlerdeki yeni eklenmiş öğeler de anında görünsün
             foreach (var f in app.Config.Fences)
             {
-                string dir = string.IsNullOrEmpty(f.PortalPath) ? app.StorePathFor(f) : f.PortalPath;
+                if (!string.IsNullOrEmpty(f.PortalPath)) continue;
+                string dir = app.StorePathFor(f);
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
                 try
                 {
                     foreach (var d in Directory.GetDirectories(dir))
-                        all.Add(new SearchEntry { Name = Path.GetFileName(d), FullPath = d, FenceTitle = f.Title });
+                        if (seen.Add(d))
+                            all.Add(new SearchEntry { Name = Path.GetFileName(d), FullPath = d, DisplayPath = f.Title, FenceTitle = f.Title, IsDir = true, Page = f.Page });
                     foreach (var file in Directory.GetFiles(dir))
-                        all.Add(new SearchEntry { Name = Path.GetFileName(file), FullPath = file, FenceTitle = f.Title });
+                        if (seen.Add(file))
+                            all.Add(new SearchEntry { Name = Path.GetFileName(file), FullPath = file, DisplayPath = f.Title, FenceTitle = f.Title, IsDir = false, Page = f.Page });
                 }
                 catch { }
             }
 
             var w = new Window
             {
-                Title = "Çitlerde Ara",
-                Width = 520,
+                Title = "Çitlerde ve Ağ Paylaşımlarında Ara",
+                Width = 600,
                 SizeToContent = SizeToContent.Height,
-                MaxHeight = 460,
+                MaxHeight = 520,
                 WindowStyle = WindowStyle.None,
                 AllowsTransparency = false,
                 Background = Brushes.Transparent,
@@ -3224,7 +4764,7 @@ namespace ModernFences
                 WindowStartupLocation = WindowStartupLocation.Manual
             };
             w.Left = Math.Max(20, (SystemParameters.PrimaryScreenWidth - w.Width) / 2);
-            w.Top = Math.Max(60, SystemParameters.PrimaryScreenHeight * 0.22);
+            w.Top = Math.Max(60, SystemParameters.PrimaryScreenHeight * 0.20);
 
             try
             {
@@ -3245,39 +4785,35 @@ namespace ModernFences
             };
 
             var outer = new Grid();
-            var tint = new Border
+            outer.Children.Add(new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(0xE8, 0x0F, 0x13, 0x1C)),
+                Background = new SolidColorBrush(Color.FromArgb(0xF6, 0x0D, 0x12, 0x1B)),
                 IsHitTestVisible = false
-            };
-            outer.Children.Add(tint);
-
-            var topGlow = new Border
+            });
+            outer.Children.Add(new Border
             {
                 Height = 2,
                 Margin = new Thickness(24, 0, 24, 0),
                 VerticalAlignment = VerticalAlignment.Top,
                 IsHitTestVisible = false,
                 Background = Application.Current.TryFindResource("PeekTopEdgeBrush") as Brush
-            };
-            outer.Children.Add(topGlow);
+            });
 
             var body = new StackPanel { Margin = new Thickness(12, 10, 12, 10) };
 
-            // Arama giriş satırı
-            var searchBar = new Grid { Height = 36 };
-            searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            var searchBar = new Grid { Height = 42 };
+            searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
             searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var mag = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M 6,1.5 A 4.5,4.5 0 1 0 6.01,1.5 Z M 9.5,9.5 L 13,13"),
-                Width = 15,
-                Height = 15,
+                Width = 18,
+                Height = 18,
                 Stretch = Stretch.Uniform,
                 Stroke = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
-                StrokeThickness = 1.6,
+                StrokeThickness = 1.8,
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -3289,9 +4825,9 @@ namespace ModernFences
             var inputGrid = new Grid();
             var placeholder = new TextBlock
             {
-                Text = "Çitlerde ara...",
-                Foreground = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
-                FontSize = 14.5,
+                Text = "Firma, dönem veya dosya ara… (ör. eska 2026)",
+                Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xCB, 0xD5, 0xE1)),
+                FontSize = 15,
                 VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false,
                 Margin = new Thickness(2, 0, 0, 0)
@@ -3302,7 +4838,7 @@ namespace ModernFences
                 BorderThickness = new Thickness(0),
                 Foreground = Brushes.White,
                 CaretBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
-                FontSize = 14.5,
+                FontSize = 15.5,
                 Padding = new Thickness(0),
                 VerticalContentAlignment = VerticalAlignment.Center
             };
@@ -3313,17 +4849,17 @@ namespace ModernFences
 
             var shortcutPill = new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)),
+                Background = new SolidColorBrush(Color.FromArgb(0x22, 0x38, 0xBD, 0xF8)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0x38, 0xBD, 0xF8)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(7, 2, 7, 2),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
-                    Text = "ESC",
-                    FontSize = 10.5,
-                    Foreground = new SolidColorBrush(Color.FromArgb(0x9E, 0xFF, 0xFF, 0xFF))
+                    Text = "Çit + Ağ",
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC)),
+                    FontSize = 11.5
                 }
             };
             Grid.SetColumn(shortcutPill, 2);
@@ -3346,102 +4882,141 @@ namespace ModernFences
                 MaxHeight = 320,
                 Visibility = Visibility.Collapsed
             };
+            ScrollViewer.SetHorizontalScrollBarVisibility(resultsList, ScrollBarVisibility.Disabled);
             body.Children.Add(resultsList);
 
             var emptyHint = new TextBlock
             {
-                Text = "Eşleşen öğe bulunamadı.",
-                Foreground = new SolidColorBrush(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF)),
-                FontSize = 12,
+                Text = "Eşleşen firma veya dosya bulunamadı",
+                Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 0xE2, 0xE8, 0xF0)),
+                FontSize = 13,
                 Margin = new Thickness(4, 6, 4, 4),
                 Visibility = Visibility.Collapsed
             };
             body.Children.Add(emptyHint);
 
+            var footerHint = new TextBlock
+            {
+                Text = "Enter: Aç · Ctrl+Enter: Klasörü Gezginde Aç · Esc: Kapat",
+                Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xCB, 0xD5, 0xE1)),
+                FontSize = 11.5,
+                Margin = new Thickness(2, 6, 2, 0)
+            };
+            body.Children.Add(footerHint);
+
             outer.Children.Add(body);
             root.Child = outer;
             w.Content = root;
 
-            Action<SearchEntry> launch = entry =>
+            Action<SearchEntry, bool> launch = (entry, revealOnly) =>
             {
                 if (entry == null) return;
                 w.Close();
-                try { Process.Start(new ProcessStartInfo { FileName = entry.FullPath, UseShellExecute = true }); }
-                catch (Exception ex) { MessageBox.Show("Açılamadı: " + ex.Message); }
+                try
+                {
+                    if (revealOnly)
+                    {
+                        if (entry.IsDir)
+                            Process.Start(new ProcessStartInfo { FileName = entry.FullPath, UseShellExecute = true });
+                        else
+                            Process.Start("explorer.exe", "/select,\"" + entry.FullPath + "\"");
+                    }
+                    else
+                    {
+                        Process.Start(new ProcessStartInfo { FileName = entry.FullPath, UseShellExecute = true });
+                    }
+                }
+                catch { }
             };
 
+            var folderStroke = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8));
             Action populate = () =>
             {
-                string q = (queryBox.Text ?? "").Trim();
-                placeholder.Visibility = q.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                string raw = (queryBox.Text ?? "").Trim();
+                placeholder.Visibility = raw.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 resultsList.Items.Clear();
 
+                string[] tokens = FoldTurkish(raw).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                 int shown = 0;
+
                 foreach (var e in all)
                 {
-                    if (q.Length > 0 &&
-                        e.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
-                        (e.FenceTitle == null || e.FenceTitle.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0))
-                        continue;
+                    if (tokens.Length > 0)
+                    {
+                        string hay = FoldTurkish(e.Name + " " + e.DisplayPath + " " + e.FenceTitle);
+                        bool ok = true;
+                        for (int ti = 0; ti < tokens.Length; ti++)
+                            if (hay.IndexOf(tokens[ti], StringComparison.Ordinal) < 0) { ok = false; break; }
+                        if (!ok) continue;
+                    }
 
-                    var row = new Grid { Margin = new Thickness(2, 2, 2, 2) };
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+                    var row = new Grid { Margin = new Thickness(2, 4, 2, 4) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                    var ico = new Image
+                    UIElement iconEl;
+                    if (e.IsDir)
                     {
-                        Width = 20,
-                        Height = 20,
-                        Source = Native.GetIconSource(e.FullPath, 20),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        HorizontalAlignment = HorizontalAlignment.Left
-                    };
-                    Grid.SetColumn(ico, 0);
+                        iconEl = FenceIcons.CreateIconElement("folder", folderStroke, 19);
+                    }
+                    else
+                    {
+                        var src = Native.GetIconSource(e.FullPath, 24);
+                        iconEl = src != null
+                            ? (UIElement)new System.Windows.Controls.Image { Source = src, Width = 22, Height = 22 }
+                            : FenceIcons.CreateIconElement("docs", folderStroke, 18);
+                    }
+                    var iconHost = new Border { Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center, Child = iconEl };
+                    Grid.SetColumn(iconHost, 0);
+                    row.Children.Add(iconHost);
 
-                    var nameTxt = new TextBlock
+                    var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 8, 0) };
+                    textCol.Children.Add(new TextBlock
                     {
                         Text = e.Name,
-                        FontSize = 13,
                         Foreground = Brushes.White,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        Margin = new Thickness(4, 0, 10, 0)
-                    };
-                    Grid.SetColumn(nameTxt, 1);
+                        FontSize = 13.5,
+                        FontWeight = e.IsDir ? FontWeights.SemiBold : FontWeights.Normal,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    textCol.Children.Add(new TextBlock
+                    {
+                        Text = e.DisplayPath,
+                        Foreground = new SolidColorBrush(Color.FromArgb(0xC4, 0xCB, 0xD5, 0xE1)),
+                        FontSize = 11.5,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    Grid.SetColumn(textCol, 1);
+                    row.Children.Add(textCol);
 
                     var badge = new Border
                     {
-                        Background = new SolidColorBrush(Color.FromArgb(0x2B, 0x38, 0xBD, 0xF8)),
-                        BorderBrush = new SolidColorBrush(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8)),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(10),
-                        Padding = new Thickness(8, 2, 8, 2),
+                        Background = new SolidColorBrush(e.IsDir ? Color.FromArgb(0x24, 0x38, 0xBD, 0xF8) : Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+                        CornerRadius = new CornerRadius(5),
+                        Padding = new Thickness(6, 2, 6, 2),
                         VerticalAlignment = VerticalAlignment.Center,
                         Child = new TextBlock
                         {
-                            Text = string.IsNullOrEmpty(e.FenceTitle) ? "Çit" : e.FenceTitle,
-                            FontSize = 11,
-                            Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC))
+                            Text = e.IsDir ? "Klasör" : "Dosya",
+                            Foreground = new SolidColorBrush(e.IsDir ? Color.FromRgb(0x7D, 0xD3, 0xFC) : Color.FromArgb(0xDC, 0xE2, 0xE8, 0xF0)),
+                            FontSize = 11.5
                         }
                     };
                     Grid.SetColumn(badge, 2);
-
-                    row.Children.Add(ico);
-                    row.Children.Add(nameTxt);
                     row.Children.Add(badge);
 
                     var item = new ListBoxItem { Content = row, Tag = e };
-                    item.MouseLeftButtonUp += (s, ev) => launch(e);
+                    item.MouseLeftButtonUp += (s, ev) => launch(e, false);
                     resultsList.Items.Add(item);
 
                     shown++;
-                    if (shown >= 10) break;
+                    if (shown >= 12) break;
                 }
 
-                divider.Visibility = (shown > 0 || q.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
+                divider.Visibility = (shown > 0 || raw.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
                 resultsList.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
-                emptyHint.Visibility = (shown == 0 && q.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
+                emptyHint.Visibility = (shown == 0 && raw.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
                 if (shown > 0) resultsList.SelectedIndex = 0;
             };
 
@@ -3463,7 +5038,8 @@ namespace ModernFences
                 }
                 else if (e.Key == Key.Enter && resultsList.SelectedItem is ListBoxItem li)
                 {
-                    launch(li.Tag as SearchEntry);
+                    bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+                    launch(li.Tag as SearchEntry, ctrl);
                     e.Handled = true;
                 }
             };
@@ -3492,7 +5068,7 @@ namespace ModernFences
                             ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
                             Viewport = new Rect(0, 0, 1, 1),
                             Viewbox = new Rect((w.Left - App.WallLeft) * k, (w.Top - App.WallTop) * k,
-                                               Math.Max(1, w.Width * k), Math.Max(1, 360 * k))
+                                               Math.Max(1, w.Width * k), Math.Max(1, 380 * k))
                         };
                     }
                     else root.Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x13, 0x1C));
@@ -3502,11 +5078,2148 @@ namespace ModernFences
 
             w.Deactivated += (s, e) => { try { w.Close(); } catch { } };
             w.Closed += (s, e) => { _open = null; };
-            w.Loaded += (s, e) => { populate(); queryBox.Focus(); };
+            w.SizeChanged += (s, e) =>
+            {
+                try
+                {
+                    var ib = root.Background as ImageBrush;
+                    if (ib != null && App.BlurredWallpaper != null)
+                    {
+                        double k = App.WallScale > 0 ? App.WallScale : 1.0;
+                        ib.Viewbox = new Rect((w.Left - App.WallLeft) * k, (w.Top - App.WallTop) * k,
+                                              Math.Max(1, w.ActualWidth * k), Math.Max(1, w.ActualHeight * k));
+                    }
+                }
+                catch { }
+            };
+            w.Loaded += (s, e) =>
+            {
+                try
+                {
+                    var tt = new TranslateTransform(0, -10);
+                    root.RenderTransform = tt;
+                    var op = new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(130)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    op.Completed += (s2, e2) => { root.BeginAnimation(UIElement.OpacityProperty, null); root.Opacity = 1.0; };
+                    var sl = new DoubleAnimation(-10.0, 0.0, new Duration(TimeSpan.FromMilliseconds(150)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    sl.Completed += (s2, e2) => { tt.BeginAnimation(TranslateTransform.YProperty, null); tt.Y = 0; };
+                    root.BeginAnimation(UIElement.OpacityProperty, op);
+                    tt.BeginAnimation(TranslateTransform.YProperty, sl);
+                }
+                catch { }
+                if (!string.IsNullOrEmpty(initialQuery))
+                {
+                    queryBox.Text = initialQuery;
+                    queryBox.CaretIndex = queryBox.Text.Length;
+                }
+                populate();
+                queryBox.Focus();
+            };
 
             _open = w;
             w.Show();
             w.Activate();
+        }
+    }
+
+    // =====================================================================
+    //  TUTANAK TAKİP & ŞABLONDAN TUTANAK OLUŞTURMA PANELİ
+    // =====================================================================
+    internal static class TutanakDialog
+    {
+        private static Window _open;
+
+        private static string StatusText(int s)
+        {
+            if (s == 1) return "Eksik Evrak";
+            if (s == 2) return "Tamamlandı";
+            return "İnceleniyor";
+        }
+
+        private static Color StatusColor(int s)
+        {
+            if (s == 1) return Color.FromRgb(0xF8, 0x71, 0x71);
+            if (s == 2) return Color.FromRgb(0x34, 0xD3, 0x99);
+            return Color.FromRgb(0xFB, 0xBF, 0x24);
+        }
+
+        public static void Show(App app)
+        {
+            if (_open != null)
+            {
+                try { _open.Activate(); } catch { }
+                return;
+            }
+
+            var w = new Window
+            {
+                Width = 600,
+                Height = 520,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen
+            };
+
+            var root = new Grid();
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var tplRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var tplBtn = new Button
+            {
+                Content = "Şablon Seç…",
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(8, 0, 0, 0)
+            };
+            DockPanel.SetDock(tplBtn, Dock.Right);
+            var tplText = new TextBlock
+            {
+                Foreground = new SolidColorBrush(Color.FromArgb(0xE0, 0xE2, 0xE8, 0xF0)),
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Action refreshTpl = () =>
+            {
+                tplText.Text = string.IsNullOrWhiteSpace(app.Config.TutanakTemplate)
+                    ? "Tutanak şablonu seçilmedi (.docx / .xlsx)"
+                    : "Şablon: " + Path.GetFileName(app.Config.TutanakTemplate);
+            };
+            refreshTpl();
+            tplBtn.Click += (s, e) =>
+            {
+                var ofd = new OpenFileDialog
+                {
+                    Title = "Tutanak Şablonu Seç (.docx / .xlsx)",
+                    Filter = "Tutanak Şablonları (*.docx;*.xlsx;*.doc;*.xls)|*.docx;*.xlsx;*.doc;*.xls|Tüm Dosyalar (*.*)|*.*"
+                };
+                if (ofd.ShowDialog() == true)
+                {
+                    app.Config.TutanakTemplate = ofd.FileName;
+                    app.SaveConfig();
+                    refreshTpl();
+                }
+            };
+            tplRow.Children.Add(tplBtn);
+            tplRow.Children.Add(tplText);
+            Grid.SetRow(tplRow, 0);
+            root.Children.Add(tplRow);
+
+            var listPanel = new StackPanel();
+            var scroller = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = listPanel
+            };
+            Grid.SetRow(scroller, 1);
+            root.Children.Add(scroller);
+
+            Action rebuild = null;
+            rebuild = () =>
+            {
+                listPanel.Children.Clear();
+                if (app.Config.Tutanaklar.Count == 0)
+                {
+                    listPanel.Children.Add(new TextBlock
+                    {
+                        Text = "Henüz takip edilen firma/dönem yok.\nBir portal çitindeki + düğmesiyle veya aşağıdaki 'Firma/Dönem Ekle' ile ekleyebilirsin.",
+                        Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 0xE2, 0xE8, 0xF0)),
+                        FontSize = 13,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(4, 18, 4, 18)
+                    });
+                    return;
+                }
+
+                foreach (var entry in app.Config.Tutanaklar.ToArray())
+                {
+                    var item = entry;
+                    var card = new Border
+                    {
+                        Margin = new Thickness(0, 0, 0, 7),
+                        Padding = new Thickness(12, 10, 12, 10),
+                        CornerRadius = new CornerRadius(9),
+                        Background = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+                        BorderThickness = new Thickness(1)
+                    };
+                    var g = new Grid();
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+                    info.Children.Add(new TextBlock
+                    {
+                        Text = item.Label,
+                        Foreground = Brushes.White,
+                        FontSize = 13.5,
+                        FontWeight = FontWeights.SemiBold,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    info.Children.Add(new TextBlock
+                    {
+                        Text = string.IsNullOrEmpty(item.Source) ? item.FolderPath : item.Source + " · " + item.FolderPath,
+                        Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 0xCB, 0xD5, 0xE1)),
+                        FontSize = 11.5,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    Grid.SetColumn(info, 0);
+                    g.Children.Add(info);
+
+                    Color sc = StatusColor(item.Status);
+                    var statusBtn = new Button
+                    {
+                        Content = StatusText(item.Status),
+                        FontSize = 12,
+                        Padding = new Thickness(10, 4, 10, 4),
+                        Margin = new Thickness(0, 0, 6, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Background = new SolidColorBrush(Color.FromArgb(0x28, sc.R, sc.G, sc.B)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(0x80, sc.R, sc.G, sc.B)),
+                        Foreground = new SolidColorBrush(sc),
+                        ToolTip = "Durumu değiştirmek için tıkla"
+                    };
+                    statusBtn.Click += (s, e) =>
+                    {
+                        item.Status = (item.Status + 1) % 3;
+                        app.SaveConfig();
+                        rebuild();
+                    };
+                    Grid.SetColumn(statusBtn, 1);
+                    g.Children.Add(statusBtn);
+
+                    var openBtn = new Button
+                    {
+                        Width = 34,
+                        Height = 34,
+                        Padding = new Thickness(0),
+                        Margin = new Thickness(0, 0, 5, 0),
+                        ToolTip = "Klasörü aç",
+                        Content = FenceIcons.CreateIconElement("folder", new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9)), 17)
+                    };
+                    openBtn.Click += (s, e) =>
+                    {
+                        try { Process.Start(new ProcessStartInfo { FileName = item.FolderPath, UseShellExecute = true }); }
+                        catch (Exception ex) { MessageBox.Show("Klasör açılamadı: " + ex.Message); }
+                    };
+                    Grid.SetColumn(openBtn, 2);
+                    g.Children.Add(openBtn);
+
+                    var createBtn = new Button
+                    {
+                        Width = 34,
+                        Height = 34,
+                        Padding = new Thickness(0),
+                        Margin = new Thickness(0, 0, 5, 0),
+                        ToolTip = "Şablondan bu klasöre tutanak oluştur ve aç",
+                        Content = FenceIcons.CreateIconElement("docs", new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)), 17)
+                    };
+                    createBtn.Click += (s, e) =>
+                    {
+                        if (string.IsNullOrWhiteSpace(app.Config.TutanakTemplate) || !File.Exists(app.Config.TutanakTemplate))
+                        {
+                            MessageBox.Show("Önce üstteki 'Şablon Seç…' düğmesinden boş tutanak şablonunu (.docx / .xlsx) seç.", "Şablon Gerekli");
+                            return;
+                        }
+                        try
+                        {
+                            string ext = Path.GetExtension(app.Config.TutanakTemplate);
+                            string safeLabel = item.Label;
+                            foreach (char c in Path.GetInvalidFileNameChars()) safeLabel = safeLabel.Replace(c, '_');
+                            string dst = App.Unique(Path.Combine(item.FolderPath, safeLabel + "_Tutanak_" + DateTime.Now.ToString("yyyy-MM-dd") + ext), false);
+                            File.Copy(app.Config.TutanakTemplate, dst, false);
+                            Process.Start(new ProcessStartInfo { FileName = dst, UseShellExecute = true });
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show("Tutanak oluşturulamadı:\n" + ex.Message, "Hata");
+                        }
+                    };
+                    Grid.SetColumn(createBtn, 3);
+                    g.Children.Add(createBtn);
+
+                    var delBtn = new Button
+                    {
+                        Width = 30,
+                        Height = 34,
+                        Padding = new Thickness(0),
+                        Content = "×",
+                        FontSize = 16,
+                        ToolTip = "Listeden kaldır"
+                    };
+                    delBtn.Click += (s, e) =>
+                    {
+                        app.Config.Tutanaklar.Remove(item);
+                        app.SaveConfig();
+                        rebuild();
+                    };
+                    Grid.SetColumn(delBtn, 4);
+                    g.Children.Add(delBtn);
+
+                    card.Child = g;
+                    listPanel.Children.Add(card);
+                }
+            };
+            rebuild();
+
+            var bottomRow = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+            var addBtn = new Button
+            {
+                Content = "+ Firma / Dönem Klasörü Ekle",
+                Padding = new Thickness(12, 6, 12, 6),
+                Background = new SolidColorBrush(Color.FromArgb(0x30, 0x38, 0xBD, 0xF8)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8))
+            };
+            addBtn.Click += (s, e) =>
+            {
+                string folder = PromptDialog.Show("Firma / dönem klasör yolu (yerel veya \\\\PC\\Paylasim\\...):", "Tutanak Takibe Ekle", "\\\\");
+                if (string.IsNullOrWhiteSpace(folder) || folder.Trim() == "\\\\") return;
+                folder = folder.Trim().TrimEnd('\\');
+                string defName = Path.GetFileName(folder);
+                string label = PromptDialog.Show("Görünen ad (örn. ESKA İnşaat · 2026-03):", "Firma / Dönem Adı", defName);
+                if (string.IsNullOrWhiteSpace(label)) label = defName;
+                string src = PromptDialog.Show("Kaynak bilgisayar / arkadaş adı (opsiyonel, örn. Ahmet PC):", "Kaynak", "");
+                app.Config.Tutanaklar.Insert(0, new TutanakEntry
+                {
+                    Label = label.Trim(),
+                    Source = (src ?? "").Trim(),
+                    FolderPath = folder,
+                    Status = 0
+                });
+                app.SaveConfig();
+                rebuild();
+            };
+            var closeBtn = new Button { Content = "Kapat", Padding = new Thickness(14, 6, 14, 6) };
+            closeBtn.Click += (s, e) => w.Close();
+            DockPanel.SetDock(closeBtn, Dock.Right);
+            bottomRow.Children.Add(closeBtn);
+            bottomRow.Children.Add(addBtn);
+            Grid.SetRow(bottomRow, 2);
+            root.Children.Add(bottomRow);
+
+            DialogChrome.Apply(w, "Tutanak Takip & Şablonlar", root);
+            w.Closed += (s, e) => { _open = null; };
+            _open = w;
+            w.Show();
+            w.Activate();
+        }
+    }
+
+    // =====================================================================
+    //  YÜZEN MASAÜSTÜ KOMUT ÇUBUĞU (DYNAMIC ISLAND KAPSÜL + YÜZEN CAM KÜRE)
+    // =====================================================================
+    internal sealed class PageSwitcherHud : Window
+    {
+        private readonly App _app;
+        private readonly Grid _stage;
+        private readonly Border _expandedShell;
+        private readonly StackPanel _pagesPanel;
+        private readonly StackPanel _pinPanel;
+        private readonly Border _pinDivider;
+        private readonly Grid _orbHost;
+        private readonly Border _orbBody;
+        private readonly System.Windows.Shapes.Ellipse _orbPulseRing;
+        private readonly ScaleTransform _orbPulseScale;
+        private readonly System.Windows.Shapes.Ellipse _orbCore;
+        private readonly ScaleTransform _orbCoreScale;
+        private readonly System.Windows.Shapes.Ellipse _orbRipple;
+        private readonly ScaleTransform _orbRippleScale;
+        private readonly ScaleTransform _expandedScale;
+        private readonly DispatcherTimer _dragPageTimer;
+        private readonly DispatcherTimer _peekOutTimer;
+        private ContextMenu _activeMenu;
+        private int _dragHoverPage = -1;
+        private int _openMenuCount;
+        private bool _isDragging;
+        private bool _isExpanded = true;
+        private bool _orbAnimRunning;
+        private double _lastExpandedWidth = 340;
+        private bool _allHiddenState;
+        private const double ShadowMargin = 14.0;
+        private const double ExpandedHeight = 44.0;
+        private const double OrbSize = 40.0;
+        private static readonly SolidColorBrush _fallbackBg = CreateFallbackBg();
+        private const int WM_WINDOWPOSCHANGING = 0x0046;
+        private const int SWP_NOZORDER = 0x0004;
+
+        private static SolidColorBrush CreateFallbackBg()
+        {
+            var b = new SolidColorBrush(Color.FromRgb(0x0E, 0x13, 0x1D));
+            b.Freeze();
+            return b;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPOS
+        {
+            public IntPtr hwnd, hwndInsertAfter;
+            public int x, y, cx, cy, flags;
+        }
+
+        public PageSwitcherHud(App app)
+        {
+            _app = app;
+            Title = "Modern Fences — Komut Çubuğu";
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            SizeToContent = SizeToContent.WidthAndHeight;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            SnapsToDevicePixels = true;
+            UseLayoutRounding = true;
+            AllowDrop = true;
+
+            _dragPageTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+            _dragPageTimer.Tick += (s, e) =>
+            {
+                _dragPageTimer.Stop();
+                if (_dragHoverPage >= 0 && _dragHoverPage < _app.Config.PageCount && _dragHoverPage != _app.Config.CurrentPage)
+                    _app.ShowPage(_dragHoverPage);
+            };
+
+            _peekOutTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(550) };
+            _peekOutTimer.Tick += (s, e) =>
+            {
+                _peekOutTimer.Stop();
+                if (_app.Config.HudAutoPeek && !IsMouseOver && !_isDragging && _openMenuCount == 0)
+                    SetExpanded(false);
+            };
+
+            _stage = new Grid
+            {
+                Margin = new Thickness(ShadowMargin),
+                Background = Brushes.Transparent
+            };
+
+            // -----------------------------------------------------------------
+            //  1) GENİŞLETİLMİŞ HAL: DYNAMIC ISLAND KAPSÜL (Seçenek 1)
+            // -----------------------------------------------------------------
+            _expandedScale = new ScaleTransform(1.0, 1.0);
+            _expandedShell = new Border
+            {
+                Height = ExpandedHeight,
+                CornerRadius = new CornerRadius(22),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                ClipToBounds = false,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _expandedScale,
+                Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    Color = Color.FromRgb(0x00, 0x00, 0x00),
+                    BlurRadius = 18,
+                    ShadowDepth = 4,
+                    Opacity = 0.58
+                }
+            };
+
+            var capsuleClip = new Border
+            {
+                CornerRadius = new CornerRadius(21),
+                ClipToBounds = true
+            };
+            var capsuleGrid = new Grid();
+
+            // Koyu füme cam katmanı
+            var tint = new Border
+            {
+                CornerRadius = new CornerRadius(21),
+                Background = new SolidColorBrush(Color.FromArgb(0xD8, 0x0C, 0x11, 0x1B)),
+                IsHitTestVisible = false
+            };
+            capsuleGrid.Children.Add(tint);
+
+            // Üst elektrik mavisi ince ışıltı şeridi (Dynamic Island shimmer)
+            var topShimmerBrush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0.5),
+                EndPoint = new Point(1, 0.5)
+            };
+            topShimmerBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x38, 0xBD, 0xF8), 0.0));
+            topShimmerBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8), 0.30));
+            topShimmerBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0xCC, 0xBA, 0xE6, 0xFD), 0.50));
+            topShimmerBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8), 0.70));
+            topShimmerBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x38, 0xBD, 0xF8), 1.0));
+            topShimmerBrush.Freeze();
+
+            capsuleGrid.Children.Add(new Border
+            {
+                Height = 1.5,
+                Margin = new Thickness(24, 0, 24, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false,
+                Background = topShimmerBrush
+            });
+
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 10, 0)
+            };
+
+            // Sürükleme tutamağı (ince 6 nokta)
+            var grip = new Border
+            {
+                Width = 18,
+                Height = 30,
+                Margin = new Thickness(0, 0, 4, 0),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.SizeAll,
+                ToolTip = "Çubuğu taşımak için sürükle · Seçenekler için sağ tıkla",
+                Child = MakeVectorIcon(
+                    "M 9,7 A 1,1 0 1 0 9.01,7 Z M 15,7 A 1,1 0 1 0 15.01,7 Z M 9,12 A 1,1 0 1 0 9.01,12 Z M 15,12 A 1,1 0 1 0 15.01,12 Z M 9,17 A 1,1 0 1 0 9.01,17 Z M 15,17 A 1,1 0 1 0 15.01,17 Z",
+                    new SolidColorBrush(Color.FromArgb(0x7A, 0xFF, 0xFF, 0xFF)), 14, 1.8)
+            };
+            grip.MouseLeftButtonDown += OnDragStart;
+            grip.MouseRightButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                ShowBarMenu(grip);
+            };
+            row.Children.Add(grip);
+
+            // Dinamik Sayfa Sekmeleri (seçili sekmede elektrik mavisi alt çizgi)
+            _pagesPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.Children.Add(_pagesPanel);
+
+            row.Children.Add(MakeDivider());
+
+            // Sade 4 Temel Aksiyon (Ara · Tutanak · + · ···)
+            var neutralStroke = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0));
+            var accentStroke = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8));
+
+            var searchBtn = MakeActionBtn(
+                MakeVectorIcon("M 10.5,4 A 6.5,6.5 0 1 0 10.51,4 Z M 15.5,15.5 L 20,20", accentStroke, 15, 2.0),
+                "Ara (Ctrl+Alt+Space)");
+            searchBtn.Click += (s, e) => _app.ShowQuickSearch();
+            row.Children.Add(searchBtn);
+
+            var tutanakBtn = MakeActionBtn(
+                MakeVectorIcon("M 6,3.5 L 14,3.5 L 18.5,8 L 18.5,20.5 L 6,20.5 Z M 14,3.5 L 14,8 L 18.5,8 M 9,12.5 L 15,12.5 M 9,16 L 13.5,16", neutralStroke, 15, 1.8),
+                "Tutanak Takip");
+            tutanakBtn.Click += (s, e) => TutanakDialog.Show(_app);
+            row.Children.Add(tutanakBtn);
+
+            var addBtn = MakeActionBtn(
+                MakeVectorIcon("M 12,5 L 12,19 M 5,12 L 19,12", accentStroke, 15, 2.1),
+                "Yeni çit · Sağ tık: Klasör veya Ağ Paylaşımı bağla");
+            addBtn.Click += (s, e) => _app.NewFence();
+            addBtn.MouseRightButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                var m = CreateHudMenu();
+                var m1 = new MenuItem { Header = "Yeni Çit" };
+                m1.Click += (s2, e2) => _app.NewFence();
+                var m2 = new MenuItem { Header = "Klasör Bağla…" };
+                m2.Click += (s2, e2) => _app.NewPortalFence();
+                var m3 = new MenuItem { Header = "Ağ Paylaşımı Bağla (\\\\PC\\Paylasim)…" };
+                m3.Click += (s2, e2) => _app.NewNetworkPortalFence();
+                m.Items.Add(m1);
+                m.Items.Add(m2);
+                m.Items.Add(m3);
+                OpenHudMenu(m, addBtn);
+            };
+            row.Children.Add(addBtn);
+
+            var moreBtn = MakeActionBtn(
+                MakeVectorIcon("M 6,12 A 1.3,1.3 0 1 0 6.01,12 Z M 12,12 A 1.3,1.3 0 1 0 12.01,12 Z M 18,12 A 1.3,1.3 0 1 0 18.01,12 Z", neutralStroke, 15, 2.0),
+                "Diğer seçenekler");
+            moreBtn.Click += (s, e) => ShowMoreMenu(moreBtn);
+            row.Children.Add(moreBtn);
+
+            // Sabitlenmiş Kısayollar (yalnızca içine öğe sürüklenince görünür)
+            _pinDivider = MakeDivider();
+            _pinDivider.Visibility = Visibility.Collapsed;
+            row.Children.Add(_pinDivider);
+
+            _pinPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                AllowDrop = true,
+                Visibility = Visibility.Collapsed
+            };
+            _pinPanel.DragOver += OnPinDragOver;
+            _pinPanel.Drop += OnPinDrop;
+            row.Children.Add(_pinPanel);
+
+            capsuleGrid.Children.Add(row);
+            capsuleClip.Child = capsuleGrid;
+            _expandedShell.Child = capsuleClip;
+
+            // -----------------------------------------------------------------
+            //  2) KAPALI / BOŞTA HAL: ANİMASYONLU YÜZEN CAM KÜRE (Seçenek E)
+            // -----------------------------------------------------------------
+            _orbHost = new Grid
+            {
+                Width = OrbSize,
+                Height = OrbSize,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                Cursor = Cursors.Hand,
+                ToolTip = "Modern Fences · Üzerine gel: Komut Çubuğu · Tekerlek: Sayfa değiştir · Sürükle: Taşı"
+            };
+
+            // Sıfır CPU maliyetli yumuşak dış parıltı (DropShadowEffect yerine frozen RadialGradientBrush)
+            var orbHaloBrush = new RadialGradientBrush();
+            orbHaloBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x5A, 0x38, 0xBD, 0xF8), 0.56));
+            orbHaloBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x22, 0x38, 0xBD, 0xF8), 0.78));
+            orbHaloBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x38, 0xBD, 0xF8), 1.0));
+            orbHaloBrush.Freeze();
+            _orbHost.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = OrbSize + 22,
+                Height = OrbSize + 22,
+                Margin = new Thickness(-11),
+                Fill = orbHaloBrush,
+                IsHitTestVisible = false
+            });
+
+            var orbTintBrush = new RadialGradientBrush
+            {
+                GradientOrigin = new Point(0.32, 0.25),
+                Center = new Point(0.45, 0.45),
+                RadiusX = 0.65,
+                RadiusY = 0.65
+            };
+            orbTintBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0xB8, 0x1A, 0x29, 0x42), 0.0));
+            orbTintBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0xDC, 0x0C, 0x13, 0x20), 0.62));
+            orbTintBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0xEC, 0x07, 0x0B, 0x14), 1.0));
+            orbTintBrush.Freeze();
+
+            var orbRimBrush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0.15, 0.0),
+                EndPoint = new Point(0.85, 1.0)
+            };
+            orbRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0xD8, 0x7D, 0xD3, 0xFC), 0.0));
+            orbRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8), 0.5));
+            orbRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x44, 0x38, 0xBD, 0xF8), 1.0));
+            orbRimBrush.Freeze();
+
+            _orbBody = new Border
+            {
+                Width = OrbSize,
+                Height = OrbSize,
+                CornerRadius = new CornerRadius(OrbSize / 2.0),
+                BorderBrush = orbRimBrush,
+                BorderThickness = new Thickness(1.35)
+            };
+
+            var orbInner = new Grid();
+            orbInner.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius((OrbSize / 2.0) - 1),
+                Background = orbTintBrush,
+                IsHitTestVisible = false
+            });
+
+            // Üst cam parlama hilali (3D cam küre derinliği)
+            var specBrush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0.5, 0),
+                EndPoint = new Point(0.5, 1)
+            };
+            specBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF), 0.0));
+            specBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.0));
+            specBrush.Freeze();
+
+            orbInner.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = 22,
+                Height = 11,
+                Margin = new Thickness(0, 3, 0, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Fill = specBrush,
+                IsHitTestVisible = false
+            });
+
+            // Sayfa geçişi dalga halkası (ripple)
+            _orbRippleScale = new ScaleTransform(0.6, 0.6);
+            _orbRipple = new System.Windows.Shapes.Ellipse
+            {
+                Width = 28,
+                Height = 28,
+                Stroke = new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC)),
+                StrokeThickness = 1.6,
+                Opacity = 0,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _orbRippleScale,
+                IsHitTestVisible = false
+            };
+            orbInner.Children.Add(_orbRipple);
+
+            // Sürekli nefes alan animasyonlu elektrik mavisi halka
+            _orbPulseScale = new ScaleTransform(0.92, 0.92);
+            _orbPulseRing = new System.Windows.Shapes.Ellipse
+            {
+                Width = 22,
+                Height = 22,
+                Stroke = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+                StrokeThickness = 1.5,
+                Opacity = 0.72,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _orbPulseScale,
+                IsHitTestVisible = false
+            };
+            orbInner.Children.Add(_orbPulseRing);
+
+            // Işıltılı merkez çekirdek (DropShadowEffect olmadan saf gradyan parıltı)
+            var coreBrush = new RadialGradientBrush();
+            coreBrush.GradientStops.Add(new GradientStop(Color.FromRgb(0xFF, 0xFF, 0xFF), 0.0));
+            coreBrush.GradientStops.Add(new GradientStop(Color.FromRgb(0x7D, 0xD3, 0xFC), 0.34));
+            coreBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x88, 0x38, 0xBD, 0xF8), 0.62));
+            coreBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x38, 0xBD, 0xF8), 1.0));
+            coreBrush.Freeze();
+
+            _orbCoreScale = new ScaleTransform(1.0, 1.0);
+            _orbCore = new System.Windows.Shapes.Ellipse
+            {
+                Width = 16,
+                Height = 16,
+                Fill = coreBrush,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _orbCoreScale,
+                IsHitTestVisible = false
+            };
+            orbInner.Children.Add(_orbCore);
+
+            _orbBody.Child = orbInner;
+            _orbHost.Children.Add(_orbBody);
+            _orbHost.MouseLeftButtonDown += OnDragStart;
+            _orbHost.MouseRightButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                ShowBarMenu(_orbHost);
+            };
+
+            _stage.Children.Add(_expandedShell);
+            _stage.Children.Add(_orbHost);
+            Content = _stage;
+
+            // Çubuğun geneline bırakılan uygulama/klasörleri sabitleme yuvasına al
+            DragOver += OnPinDragOver;
+            Drop += OnPinDrop;
+
+            // Boş alana sağ tık: çubuk ayarları menüsü
+            MouseRightButtonUp += (s, e) =>
+            {
+                if (!e.Handled)
+                {
+                    e.Handled = true;
+                    ShowBarMenu(_isExpanded ? (UIElement)_expandedShell : _orbHost);
+                }
+            };
+
+            // Üzerine gelince açılma (Yüzen Cam Küre -> Dynamic Island Kapsül)
+            MouseEnter += (s, e) =>
+            {
+                _peekOutTimer.Stop();
+                if (_app.Config.HudAutoPeek && !_isExpanded) SetExpanded(true);
+            };
+            MouseLeave += (s, e) =>
+            {
+                if (_app.Config.HudAutoPeek && !_isDragging && _openMenuCount == 0)
+                {
+                    _peekOutTimer.Stop();
+                    _peekOutTimer.Start();
+                }
+            };
+            DragEnter += (s, e) =>
+            {
+                _peekOutTimer.Stop();
+                if (!_isExpanded) SetExpanded(true);
+            };
+
+            // Fare tekerleği ile sayfalar arasında hızlı geçiş
+            MouseWheel += (s, e) =>
+            {
+                _app.Config.EnsurePages();
+                if (_app.Config.PageCount <= 1) return;
+                int step = e.Delta < 0 ? 1 : (_app.Config.PageCount - 1);
+                _app.ShowPage((_app.Config.CurrentPage + step) % _app.Config.PageCount);
+            };
+
+            LocationChanged += (s, e) => ApplyWallpaper();
+            SizeChanged += (s, e) => PositionHud();
+            App.WallpaperRefreshed += ApplyWallpaper;
+            Closed += (s, e) =>
+            {
+                StopOrbBreathing();
+                App.WallpaperRefreshed -= ApplyWallpaper;
+            };
+        }
+
+        private void OnDragStart(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left) return;
+            _isDragging = true;
+            try { DragMove(); } catch { }
+            finally
+            {
+                _isDragging = false;
+                SnapAndSavePosition();
+                ApplyWallpaper();
+                NudgeZOrder();
+            }
+        }
+
+        /// <summary>
+        /// Küre artık "nefes almıyor": sabit durur.
+        ///
+        /// NEDEN: Bu pencere katmanlı (AllowsTransparency = true) ve üstüne bir
+        /// DropShadowEffect biniyor. Sonsuz bir animasyon (RepeatBehavior.Forever)
+        /// böyle bir pencerede WPF'in render döngüsünü hiç uyutmaz; uygulama boşta
+        /// dururken de her karede yeniden çizilir ve sürekli CPU harcar.
+        /// Projenin kendi kuralı da bunu yasaklıyor: masaüstünde sürekli açık
+        /// kalan pencerelerde döngüsel/sonsuz animasyon kullanılmaz.
+        /// Sayfa değişiminde tek seferlik PulsePageIndicator() canlılığı veriyor.
+        /// </summary>
+        private void StartOrbBreathing()
+        {
+            if (_orbAnimRunning) return;
+            _orbAnimRunning = true;
+            _orbPulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _orbPulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _orbPulseRing.BeginAnimation(OpacityProperty, null);
+            _orbPulseScale.ScaleX = 1.0;
+            _orbPulseScale.ScaleY = 1.0;
+            _orbPulseRing.Opacity = 0.72;
+        }
+
+        private void StopOrbBreathing()
+        {
+            if (!_orbAnimRunning) return;
+            _orbAnimRunning = false;
+            _orbPulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _orbPulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _orbPulseRing.BeginAnimation(OpacityProperty, null);
+            _orbCoreScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _orbCoreScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _orbPulseScale.ScaleX = 1.0;
+            _orbPulseScale.ScaleY = 1.0;
+            _orbPulseRing.Opacity = 0.72;
+            _orbCoreScale.ScaleX = 1.0;
+            _orbCoreScale.ScaleY = 1.0;
+        }
+
+        private static Border MakeDivider()
+        {
+            return new Border
+            {
+                Width = 1,
+                Height = 18,
+                Margin = new Thickness(6, 0, 6, 0),
+                Background = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF))
+            };
+        }
+
+        private static System.Windows.Shapes.Path MakeRawPath(string data, Brush stroke, double thickness)
+        {
+            return new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(data),
+                Stroke = stroke,
+                StrokeThickness = thickness,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+        }
+
+        private static UIElement WrapCanvas(System.Windows.Shapes.Path p, double size)
+        {
+            var c = new Canvas { Width = 24, Height = 24 };
+            c.Children.Add(p);
+            return new Viewbox { Width = size, Height = size, Child = c };
+        }
+
+        private static UIElement MakeVectorIcon(string data, Brush stroke, double size, double thickness)
+        {
+            return WrapCanvas(MakeRawPath(data, stroke, thickness), size);
+        }
+
+        private static Button MakeActionBtn(UIElement content, string tooltip)
+        {
+            return new Button
+            {
+                Width = 30,
+                Height = 30,
+                Margin = new Thickness(2, 0, 2, 0),
+                Background = Brushes.Transparent,
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                Focusable = false,
+                ToolTip = tooltip,
+                Content = content,
+                Template = MakeCircleButtonTemplate()
+            };
+        }
+
+        private void SetExpanded(bool expand)
+        {
+            if (_isExpanded == expand)
+            {
+                if (!expand) StartOrbBreathing();
+                return;
+            }
+
+            if (_isExpanded && _expandedShell.ActualWidth > 80)
+                _lastExpandedWidth = _expandedShell.ActualWidth;
+
+            _isExpanded = expand;
+            if (expand)
+            {
+                StopOrbBreathing();
+                _orbHost.Visibility = Visibility.Collapsed;
+                _expandedShell.Visibility = Visibility.Visible;
+
+                if (IsLoaded)
+                {
+                    var sx = new DoubleAnimation(0.82, 1.0, new Duration(TimeSpan.FromMilliseconds(180)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    var op = new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    sx.Completed += (s, e) => { _expandedScale.BeginAnimation(ScaleTransform.ScaleXProperty, null); _expandedScale.ScaleX = 1.0; };
+                    op.Completed += (s, e) => { _expandedShell.BeginAnimation(OpacityProperty, null); _expandedShell.Opacity = 1.0; };
+                    _expandedScale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
+                    _expandedShell.BeginAnimation(OpacityProperty, op);
+                }
+            }
+            else
+            {
+                _expandedShell.Visibility = Visibility.Collapsed;
+                _orbHost.Visibility = Visibility.Visible;
+                StartOrbBreathing();
+
+                if (IsLoaded)
+                {
+                    var op = new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(180)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    op.Completed += (s, e) => { _orbHost.BeginAnimation(OpacityProperty, null); _orbHost.Opacity = 1.0; };
+                    _orbHost.BeginAnimation(OpacityProperty, op);
+                }
+            }
+
+            UpdateLayout();
+            PositionHud();
+        }
+
+        public void PulsePageIndicator()
+        {
+            if (!_isExpanded && IsVisible)
+            {
+                try
+                {
+                    var rScale = new DoubleAnimation(0.55, 1.32, new Duration(TimeSpan.FromMilliseconds(460)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    var rOp = new DoubleAnimation(0.95, 0.0, new Duration(TimeSpan.FromMilliseconds(460)))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    rOp.Completed += (s, e) =>
+                    {
+                        _orbRipple.BeginAnimation(OpacityProperty, null);
+                        _orbRipple.Opacity = 0;
+                    };
+                    _orbRippleScale.BeginAnimation(ScaleTransform.ScaleXProperty, rScale);
+                    _orbRippleScale.BeginAnimation(ScaleTransform.ScaleYProperty, rScale);
+                    _orbRipple.BeginAnimation(OpacityProperty, rOp);
+                }
+                catch { }
+            }
+        }
+
+        private ContextMenu CreateHudMenu()
+        {
+            var m = new ContextMenu();
+            var st = Application.Current != null
+                ? Application.Current.TryFindResource("FenceContextMenuStyle") as Style
+                : null;
+            if (st != null) m.Style = st;
+            m.Opened += (s, e) => { _openMenuCount++; _peekOutTimer.Stop(); };
+            m.Closed += (s, e) =>
+            {
+                _openMenuCount = Math.Max(0, _openMenuCount - 1);
+                if (ReferenceEquals(_activeMenu, m)) _activeMenu = null;
+                if (_app.Config.HudAutoPeek && !IsMouseOver && !_isDragging && _openMenuCount == 0)
+                {
+                    _peekOutTimer.Stop();
+                    _peekOutTimer.Start();
+                }
+            };
+            return m;
+        }
+
+        private static Separator CreateHudSeparator()
+        {
+            var sep = new Separator();
+            var st = Application.Current != null
+                ? Application.Current.TryFindResource("FenceMenuSeparatorStyle") as Style
+                : null;
+            if (st != null) sep.Style = st;
+            return sep;
+        }
+
+        private static MenuItem CreateHudSubMenu(string header)
+        {
+            var mi = new MenuItem { Header = header };
+            var st = Application.Current != null
+                ? Application.Current.TryFindResource("FenceMenuItemStyle") as Style
+                : null;
+            if (st != null) mi.ItemContainerStyle = st;
+            return mi;
+        }
+
+        private void OpenHudMenu(ContextMenu menu, UIElement target)
+        {
+            if (menu == null) return;
+            try
+            {
+                if (_activeMenu != null && !ReferenceEquals(_activeMenu, menu))
+                {
+                    try { _activeMenu.IsOpen = false; } catch { }
+                }
+                _activeMenu = menu;
+                menu.PlacementTarget = target ?? (UIElement)_stage;
+                menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+                menu.IsOpen = true;
+            }
+            catch (Exception ex)
+            {
+                App.LogError(ex);
+            }
+        }
+
+        private void ShowBarMenu(UIElement target)
+        {
+            try
+            {
+                var menu = CreateHudMenu();
+                var mBottom = new MenuItem { Header = "Alt Ortaya Sıfırla" };
+                mBottom.Click += (s, e) =>
+                {
+                    _app.Config.HudX = double.NaN;
+                    _app.Config.HudY = double.NaN;
+                    _app.SaveConfig();
+                    PositionHud();
+                };
+                menu.Items.Add(mBottom);
+
+                var mTop = new MenuItem { Header = "Üst Ortaya Al" };
+                mTop.Click += (s, e) =>
+                {
+                    var wa = SystemParameters.WorkArea;
+                    double w = _lastExpandedWidth > 80 ? _lastExpandedWidth : 340;
+                    _app.Config.HudX = Math.Round(wa.Left + (wa.Width - w) / 2.0);
+                    _app.Config.HudY = Math.Round(wa.Top + 14.0);
+                    _app.SaveConfig();
+                    PositionHud();
+                };
+                menu.Items.Add(mTop);
+
+                var mPeek = new MenuItem
+                {
+                    Header = "Üzerine Gelince Aç (Yüzen Cam Küre)",
+                    IsCheckable = true,
+                    IsChecked = _app.Config.HudAutoPeek
+                };
+                mPeek.Click += (s, e) =>
+                {
+                    _app.Config.HudAutoPeek = mPeek.IsChecked;
+                    _app.SaveConfig();
+                    if (!_app.Config.HudAutoPeek) SetExpanded(true);
+                    else if (!IsMouseOver && _openMenuCount == 0) SetExpanded(false);
+                };
+                menu.Items.Add(mPeek);
+
+                var mWheel = new MenuItem
+                {
+                    Header = "Masaüstünde Tekerlekle Sayfa Değiştir",
+                    IsCheckable = true,
+                    IsChecked = _app.Config.DesktopWheelPages
+                };
+                mWheel.Click += (s, e) => _app.SetDesktopWheelPages(mWheel.IsChecked);
+                menu.Items.Add(mWheel);
+
+                var mType = new MenuItem
+                {
+                    Header = "Masaüstünde Yaz-Bul (ör. eska)",
+                    IsCheckable = true,
+                    IsChecked = _app.Config.DesktopTypeSearch
+                };
+                mType.Click += (s, e) => _app.SetDesktopTypeSearch(mType.IsChecked);
+                menu.Items.Add(mType);
+
+                menu.Items.Add(CreateHudSeparator());
+                var mHide = new MenuItem { Header = "Alt Çubuğu Gizle" };
+                mHide.Click += (s, e) => _app.SetPageHudVisible(false);
+                menu.Items.Add(mHide);
+
+                OpenHudMenu(menu, target);
+            }
+            catch (Exception ex)
+            {
+                App.LogError(ex);
+            }
+        }
+
+        private void ShowPageMenu(int pageIndex, UIElement target)
+        {
+            try
+            {
+                _app.Config.EnsurePages();
+                if (pageIndex < 0 || pageIndex >= _app.Config.PageCount) return;
+
+                var menu = CreateHudMenu();
+                string curName = _app.Config.GetPageLabel(pageIndex);
+
+                var mRename = new MenuItem { Header = "Sayfayı Adlandır…" };
+                mRename.Click += (s, e) =>
+                {
+                    _app.Config.EnsurePages();
+                    if (pageIndex < 0 || pageIndex >= _app.Config.PageNames.Count) return;
+                    string input = PromptDialog.Show("Sayfa adı:", "Sayfayı Adlandır", curName);
+                    if (!string.IsNullOrWhiteSpace(input))
+                    {
+                        _app.Config.PageNames[pageIndex] = input.Trim();
+                        _app.SaveConfig();
+                        RefreshState(_allHiddenState);
+                    }
+                };
+                menu.Items.Add(mRename);
+
+                var mIcon = CreateHudSubMenu("Sayfa Simgesi");
+                string curIcon = (pageIndex < _app.Config.PageIcons.Count && _app.Config.PageIcons[pageIndex] != null)
+                    ? _app.Config.PageIcons[pageIndex] : "none";
+                var stroke = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0));
+                for (int ii = 0; ii < FenceIcons.All.Length; ii++)
+                {
+                    var def = FenceIcons.All[ii];
+                    var mi = new MenuItem
+                    {
+                        Header = def.Label,
+                        IsCheckable = true,
+                        IsChecked = string.Equals(curIcon, def.Key, StringComparison.OrdinalIgnoreCase),
+                        Icon = FenceIcons.CreateIconElement(def.Key, stroke, 13)
+                    };
+                    mi.Click += (s, ev) =>
+                    {
+                        _app.Config.EnsurePages();
+                        if (pageIndex < 0 || pageIndex >= _app.Config.PageIcons.Count) return;
+                        _app.Config.PageIcons[pageIndex] = def.Key;
+                        _app.SaveConfig();
+                        RefreshState(_allHiddenState);
+                    };
+                    mIcon.Items.Add(mi);
+                }
+                menu.Items.Add(mIcon);
+
+                menu.Items.Add(CreateHudSeparator());
+
+                if (_app.Config.PageCount < 12)
+                {
+                    var mAdd = new MenuItem { Header = "Yeni Sayfa Ekle…" };
+                    mAdd.Click += (s, e) =>
+                    {
+                        string nm = PromptDialog.Show("Yeni sayfa adı:", "Yeni Sayfa", "Sayfa " + (_app.Config.PageCount + 1));
+                        if (!string.IsNullOrWhiteSpace(nm)) _app.AddPage(nm.Trim());
+                    };
+                    menu.Items.Add(mAdd);
+                }
+
+                var mDel = new MenuItem
+                {
+                    Header = "Sayfayı Sil",
+                    IsEnabled = _app.Config.PageCount > 1
+                };
+                mDel.Click += (s, e) =>
+                {
+                    int fenceCount = _app.CountFencesOnPage(pageIndex);
+                    if (fenceCount > 0)
+                    {
+                        var ans = MessageBox.Show(
+                            "\"" + curName + "\" sayfasındaki " + fenceCount + " çit silinmeyecek, bir önceki sayfaya taşınacak.\n\nSayfa silinsin mi?",
+                            "Sayfayı Sil",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Question);
+                        if (ans != MessageBoxResult.Yes) return;
+                    }
+                    _app.DeletePage(pageIndex);
+                };
+                menu.Items.Add(mDel);
+
+                OpenHudMenu(menu, target);
+            }
+            catch (Exception ex)
+            {
+                App.LogError(ex);
+            }
+        }
+
+        private void ShowMoreMenu(UIElement target)
+        {
+            try
+            {
+                var menu = CreateHudMenu();
+
+                bool anyExp = _app.AreAnyExpandedOnPage();
+                var mCol = new MenuItem { Header = anyExp ? "Bu Sayfadaki Çitleri Daralt" : "Bu Sayfadaki Çitleri Genişlet" };
+                mCol.Click += (s, e) => _app.ToggleCollapseAllOnPage();
+                menu.Items.Add(mCol);
+
+                bool allLocked = _app.AreAllLockedOnPage();
+                var mLock = new MenuItem { Header = allLocked ? "Bu Sayfadaki Kilitleri Aç" : "Bu Sayfadaki Çitleri Kilitle" };
+                mLock.Click += (s, e) => _app.ToggleLockAllOnPage();
+                menu.Items.Add(mLock);
+
+                var mHideAll = new MenuItem { Header = _allHiddenState ? "Tüm Çitleri Göster" : "Tüm Çitleri Gizle" };
+                mHideAll.Click += (s, e) => _app.ToggleHideAll();
+                menu.Items.Add(mHideAll);
+
+                var mSnapSub = CreateHudSubMenu("Düzen Yedekleri");
+                var snaps = _app.GetSnapshots();
+                if (snaps.Count == 0)
+                {
+                    mSnapSub.Items.Add(new MenuItem { Header = "(Kayıtlı yedek yok)", IsEnabled = false });
+                }
+                else
+                {
+                    foreach (var snap in snaps)
+                    {
+                        string sName = snap;
+                        var mi = new MenuItem { Header = sName };
+                        mi.Click += (s, e) => _app.RestoreSnapshot(sName);
+                        mSnapSub.Items.Add(mi);
+                    }
+                }
+                mSnapSub.Items.Add(CreateHudSeparator());
+                var mSave = new MenuItem { Header = "Yeni Düzen Yedeği Kaydet…" };
+                mSave.Click += (s, e) =>
+                {
+                    string nm = PromptDialog.Show("Yedek adı:", "Düzeni Kaydet",
+                        "Düzen " + DateTime.Now.ToString("dd.MM HH-mm"));
+                    if (!string.IsNullOrWhiteSpace(nm)) _app.SaveSnapshot(nm.Trim());
+                };
+                mSnapSub.Items.Add(mSave);
+                var mManage = new MenuItem { Header = "Yedekleri Yönet…" };
+                mManage.Click += (s, e) => SnapshotDialog.Show(_app);
+                mSnapSub.Items.Add(mManage);
+                menu.Items.Add(mSnapSub);
+
+                menu.Items.Add(CreateHudSeparator());
+
+                if (_app.Config.PageCount < 12)
+                {
+                    var mAddPg = new MenuItem { Header = "Yeni Sayfa Ekle…" };
+                    mAddPg.Click += (s, e) =>
+                    {
+                        string nm = PromptDialog.Show("Yeni sayfa adı:", "Yeni Sayfa", "Sayfa " + (_app.Config.PageCount + 1));
+                        if (!string.IsNullOrWhiteSpace(nm)) _app.AddPage(nm.Trim());
+                    };
+                    menu.Items.Add(mAddPg);
+                }
+
+                var mPeek = new MenuItem
+                {
+                    Header = "Üzerine Gelince Aç (Yüzen Cam Küre)",
+                    IsCheckable = true,
+                    IsChecked = _app.Config.HudAutoPeek
+                };
+                mPeek.Click += (s, e) =>
+                {
+                    _app.Config.HudAutoPeek = mPeek.IsChecked;
+                    _app.SaveConfig();
+                    if (!_app.Config.HudAutoPeek) SetExpanded(true);
+                    else if (!IsMouseOver && _openMenuCount == 0) SetExpanded(false);
+                };
+                menu.Items.Add(mPeek);
+
+                var mWheel = new MenuItem
+                {
+                    Header = "Masaüstünde Tekerlekle Sayfa Değiştir",
+                    IsCheckable = true,
+                    IsChecked = _app.Config.DesktopWheelPages
+                };
+                mWheel.Click += (s, e) => _app.SetDesktopWheelPages(mWheel.IsChecked);
+                menu.Items.Add(mWheel);
+
+                var mType = new MenuItem
+                {
+                    Header = "Masaüstünde Yaz-Bul (ör. eska)",
+                    IsCheckable = true,
+                    IsChecked = _app.Config.DesktopTypeSearch
+                };
+                mType.Click += (s, e) => _app.SetDesktopTypeSearch(mType.IsChecked);
+                menu.Items.Add(mType);
+
+                menu.Items.Add(CreateHudSeparator());
+                var mHideHud = new MenuItem { Header = "Alt Çubuğu Gizle" };
+                mHideHud.Click += (s, e) => _app.SetPageHudVisible(false);
+                menu.Items.Add(mHideHud);
+
+                OpenHudMenu(menu, target);
+            }
+            catch (Exception ex)
+            {
+                App.LogError(ex);
+            }
+        }
+
+        private void ShowAllPagesDropdown(UIElement target)
+        {
+            try
+            {
+                _app.Config.EnsurePages();
+                var menu = CreateHudMenu();
+                for (int i = 0; i < _app.Config.PageCount; i++)
+                {
+                    int pg = i;
+                    int cnt = _app.CountFencesOnPage(pg);
+                    string lbl = _app.Config.GetPageLabel(pg) + (cnt > 0 ? " (" + cnt + ")" : "");
+                    var mi = new MenuItem
+                    {
+                        Header = lbl,
+                        IsCheckable = true,
+                        IsChecked = pg == _app.Config.CurrentPage
+                    };
+                    mi.Click += (s, e) => _app.ShowPage(pg);
+                    menu.Items.Add(mi);
+                }
+                menu.Items.Add(CreateHudSeparator());
+                if (_app.Config.PageCount < 12)
+                {
+                    var mAdd = new MenuItem { Header = "+ Yeni Sayfa Ekle…" };
+                    mAdd.Click += (s, e) =>
+                    {
+                        string nm = PromptDialog.Show("Yeni sayfa adı:", "Yeni Sayfa", "Sayfa " + (_app.Config.PageCount + 1));
+                        if (!string.IsNullOrWhiteSpace(nm)) _app.AddPage(nm.Trim());
+                    };
+                    menu.Items.Add(mAdd);
+                }
+                var mRen = new MenuItem { Header = "Bu Sayfayı Adlandır…" };
+                mRen.Click += (s, e) =>
+                {
+                    _app.Config.EnsurePages();
+                    int cur = _app.Config.CurrentPage;
+                    if (cur < 0 || cur >= _app.Config.PageNames.Count) return;
+                    string nm = PromptDialog.Show("Sayfa adı:", "Sayfayı Adlandır", _app.Config.GetPageLabel(cur));
+                    if (!string.IsNullOrWhiteSpace(nm))
+                    {
+                        _app.Config.PageNames[cur] = nm.Trim();
+                        _app.SaveConfig();
+                        RefreshState(_allHiddenState);
+                    }
+                };
+                menu.Items.Add(mRen);
+
+                var mDel = new MenuItem { Header = "Bu Sayfayı Sil", IsEnabled = _app.Config.PageCount > 1 };
+                mDel.Click += (s, e) =>
+                {
+                    int cur = _app.Config.CurrentPage;
+                    int fc = _app.CountFencesOnPage(cur);
+                    if (fc > 0)
+                    {
+                        var ans = MessageBox.Show(
+                            "\"" + _app.Config.GetPageLabel(cur) + "\" sayfasındaki " + fc + " çit bir önceki sayfaya taşınacak.\n\nSayfa silinsin mi?",
+                            "Sayfayı Sil", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                        if (ans != MessageBoxResult.Yes) return;
+                    }
+                    _app.DeletePage(cur);
+                };
+                menu.Items.Add(mDel);
+
+                OpenHudMenu(menu, target);
+            }
+            catch (Exception ex)
+            {
+                App.LogError(ex);
+            }
+        }
+
+        private void OnPinDragOver(object sender, DragEventArgs e)
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.Link;
+                e.Handled = true;
+            }
+        }
+
+        private void OnPinDrop(object sender, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            var paths = (string[])e.Data.GetData(DataFormats.FileDrop);
+            bool changed = false;
+            foreach (var p in paths)
+            {
+                if (string.IsNullOrWhiteSpace(p)) continue;
+                if (_app.Config.DockPins.Count >= 6) break;
+                if (!_app.Config.DockPins.Contains(p))
+                {
+                    _app.Config.DockPins.Add(p);
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                _app.SaveConfig();
+                RebuildPins();
+                PositionHud();
+            }
+            e.Handled = true;
+        }
+
+        private void RebuildPins()
+        {
+            _pinPanel.Children.Clear();
+            var pins = _app.Config.DockPins;
+            if (pins == null || pins.Count == 0)
+            {
+                _pinDivider.Visibility = Visibility.Collapsed;
+                _pinPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            _pinDivider.Visibility = Visibility.Visible;
+            _pinPanel.Visibility = Visibility.Visible;
+
+            foreach (var path in pins.ToArray())
+            {
+                string pinPath = path;
+                string label = Path.GetFileNameWithoutExtension(pinPath);
+                if (string.IsNullOrWhiteSpace(label))
+                    label = Path.GetFileName(pinPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.IsNullOrWhiteSpace(label)) label = pinPath;
+
+                var imgSrc = Native.GetIconSource(pinPath, 24);
+                UIElement content = imgSrc != null
+                    ? (UIElement)new System.Windows.Controls.Image
+                    {
+                        Source = imgSrc,
+                        Width = 19,
+                        Height = 19,
+                        SnapsToDevicePixels = true
+                    }
+                    : MakeVectorIcon("M 4,4 L 20,4 L 20,20 L 4,20 Z",
+                        new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9)), 15, 1.8);
+
+                var btn = new Button
+                {
+                    Width = 30,
+                    Height = 30,
+                    Margin = new Thickness(1.5, 0, 1.5, 0),
+                    Background = new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                    BorderThickness = new Thickness(1),
+                    Cursor = Cursors.Hand,
+                    Focusable = false,
+                    ToolTip = label + "\n(Sağ tık: Sabitlemeyi kaldır)",
+                    Content = content,
+                    Template = MakeCircleButtonTemplate()
+                };
+                btn.Click += (s, e) =>
+                {
+                    try { Process.Start(new ProcessStartInfo { FileName = pinPath, UseShellExecute = true }); }
+                    catch { }
+                };
+                btn.MouseRightButtonUp += (s, e) =>
+                {
+                    e.Handled = true;
+                    var m = CreateHudMenu();
+                    var mOpen = new MenuItem { Header = "Aç" };
+                    mOpen.Click += (s2, e2) =>
+                    {
+                        try { Process.Start(new ProcessStartInfo { FileName = pinPath, UseShellExecute = true }); }
+                        catch { }
+                    };
+                    var mRem = new MenuItem { Header = "Sabitlemeyi Kaldır" };
+                    mRem.Click += (s2, e2) =>
+                    {
+                        _app.Config.DockPins.Remove(pinPath);
+                        _app.SaveConfig();
+                        RebuildPins();
+                        PositionHud();
+                    };
+                    m.Items.Add(mOpen);
+                    m.Items.Add(mRem);
+                    OpenHudMenu(m, btn);
+                };
+                _pinPanel.Children.Add(btn);
+            }
+        }
+
+        private void SnapAndSavePosition()
+        {
+            var wa = SystemParameters.WorkArea;
+            double visW = _isExpanded
+                ? (_expandedShell.ActualWidth > 80 ? _expandedShell.ActualWidth : _lastExpandedWidth)
+                : OrbSize;
+            double visH = _isExpanded ? ExpandedHeight : OrbSize;
+
+            double visLeft = Left + ShadowMargin;
+            double visTop = Top + ShadowMargin;
+
+            double cx = wa.Left + (wa.Width - visW) / 2.0;
+            if (Math.Abs(visLeft - cx) < 28) visLeft = Math.Round(cx);
+            if (visLeft < wa.Left + 8) visLeft = wa.Left + 8;
+            if (visLeft + visW > wa.Right - 8) visLeft = Math.Max(wa.Left + 8, wa.Right - visW - 8);
+            if (visTop < wa.Top + 8) visTop = wa.Top + 8;
+            if (visTop + visH > wa.Bottom - 8) visTop = Math.Max(wa.Top + 8, wa.Bottom - visH - 8);
+
+            Left = Math.Round(visLeft - ShadowMargin);
+            Top = Math.Round(visTop - ShadowMargin);
+
+            // Genişlemiş çubuğun mantıksal sol-üst koordinatını kaydet
+            double expW = _lastExpandedWidth > 80 ? _lastExpandedWidth : 340;
+            if (_isExpanded)
+            {
+                _app.Config.HudX = Math.Round(visLeft);
+                _app.Config.HudY = Math.Round(visTop);
+            }
+            else
+            {
+                double orbCenterX = visLeft + OrbSize / 2.0;
+                _app.Config.HudX = Math.Round(orbCenterX - expW / 2.0);
+                bool isTopHalf = visTop < (wa.Top + wa.Height / 2.0);
+                _app.Config.HudY = Math.Round(isTopHalf ? visTop : (visTop + OrbSize - ExpandedHeight));
+            }
+            _app.SaveConfig();
+        }
+
+        private static ControlTemplate MakeCircleButtonTemplate()
+        {
+            var ct = new ControlTemplate(typeof(Button));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(15));
+            bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            var g = new FrameworkElementFactory(typeof(Grid));
+            var hover = new FrameworkElementFactory(typeof(Border));
+            hover.Name = "HoverOverlay";
+            hover.SetValue(Border.CornerRadiusProperty, new CornerRadius(15));
+            hover.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            hover.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            g.AppendChild(hover);
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            cp.SetBinding(MarginProperty, new System.Windows.Data.Binding("Padding")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            g.AppendChild(cp);
+            bd.AppendChild(g);
+            ct.VisualTree = bd;
+            var hoverTrig = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hoverTrig.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)), "HoverOverlay"));
+            ct.Triggers.Add(hoverTrig);
+            return ct;
+        }
+
+        private static ControlTemplate MakeTabButtonTemplate()
+        {
+            var ct = new ControlTemplate(typeof(Button));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+            bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            var g = new FrameworkElementFactory(typeof(Grid));
+            var hover = new FrameworkElementFactory(typeof(Border));
+            hover.Name = "HoverOverlay";
+            hover.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+            hover.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            hover.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            g.AppendChild(hover);
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            cp.SetBinding(MarginProperty, new System.Windows.Data.Binding("Padding")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+            });
+            g.AppendChild(cp);
+            bd.AppendChild(g);
+            ct.VisualTree = bd;
+            var hoverTrig = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hoverTrig.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)), "HoverOverlay"));
+            ct.Triggers.Add(hoverTrig);
+            return ct;
+        }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                Native.MakeDesktopWidget(hwnd);
+                var src = HwndSource.FromHwnd(hwnd);
+                if (src != null)
+                    src.AddHook(WndProc);
+                PositionHud();
+                ApplyWallpaper();
+            }
+            catch { }
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_WINDOWPOSCHANGING)
+            {
+                var wp = (WINDOWPOS)Marshal.PtrToStructure(lParam, typeof(WINDOWPOS));
+                if (_isDragging)
+                {
+                    wp.flags |= SWP_NOZORDER;
+                    Marshal.StructureToPtr(wp, lParam, false);
+                }
+                else if ((wp.flags & SWP_NOZORDER) == 0)
+                {
+                    bool alreadyInSlot;
+                    IntPtr insertAfter = Native.GetDesktopInsertAfter(hwnd, out alreadyInSlot);
+                    if (alreadyInSlot)
+                        wp.flags |= SWP_NOZORDER;
+                    else
+                        wp.hwndInsertAfter = insertAfter;
+                    Marshal.StructureToPtr(wp, lParam, false);
+                }
+            }
+            return IntPtr.Zero;
+        }
+
+        public void NudgeZOrder()
+        {
+            if (!IsVisible || _isDragging) return;
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero) Native.PlaceAboveDesktop(hwnd);
+            }
+            catch { }
+        }
+
+        /// <summary>Bekçinin tek taramasının sonucunu kullanan sürüm.</summary>
+        public void NudgeZOrder(IntPtr target, List<IntPtr> inSlot)
+        {
+            if (!IsVisible || _isDragging) return;
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero) return;
+                if (inSlot != null && inSlot.Contains(hwnd)) return;
+                Native.PlaceAt(hwnd, target);
+            }
+            catch { }
+        }
+
+        private void PositionHud()
+        {
+            if (_isDragging) return;
+            var wa = SystemParameters.WorkArea;
+            if (_isExpanded && _expandedShell.ActualWidth > 80)
+                _lastExpandedWidth = _expandedShell.ActualWidth;
+
+            double visW = _isExpanded
+                ? (_expandedShell.ActualWidth > 80 ? _expandedShell.ActualWidth : _lastExpandedWidth)
+                : OrbSize;
+            double visH = _isExpanded ? ExpandedHeight : OrbSize;
+
+            double visX, visY;
+            if (!double.IsNaN(_app.Config.HudX) && !double.IsNaN(_app.Config.HudY))
+            {
+                double centerX = _app.Config.HudX + _lastExpandedWidth / 2.0;
+                visX = _isExpanded ? _app.Config.HudX : (centerX - visW / 2.0);
+                visX = Math.Max(wa.Left + 8, Math.Min(visX, wa.Right - visW - 8));
+                bool isTopHalf = _app.Config.HudY < (wa.Top + wa.Height / 2.0);
+                visY = isTopHalf
+                    ? _app.Config.HudY
+                    : (_app.Config.HudY + ExpandedHeight - visH);
+                visY = Math.Max(wa.Top + 8, Math.Min(visY, wa.Bottom - visH - 8));
+            }
+            else
+            {
+                double screenBottom = SystemParameters.PrimaryScreenHeight;
+                double taskbarGap = (screenBottom - wa.Bottom) < 20 ? 58.0 : 14.0;
+                visX = Math.Round(wa.Left + (wa.Width - visW) / 2.0);
+                visY = Math.Round(wa.Bottom - visH - taskbarGap);
+            }
+
+            Left = Math.Round(visX - ShadowMargin);
+            Top = Math.Round(visY - ShadowMargin);
+            ApplyWallpaper();
+        }
+
+        private void ApplyWallpaper()
+        {
+            var target = _isExpanded ? _expandedShell : _orbBody;
+            var img = App.BlurredWallpaper;
+            if (img == null)
+            {
+                if (!ReferenceEquals(target.Background, _fallbackBg))
+                    target.Background = _fallbackBg;
+                return;
+            }
+            double k = App.WallScale > 0 ? App.WallScale : 1.0;
+            double visX = (double.IsNaN(Left) ? 0 : Left) + ShadowMargin;
+            double visY = (double.IsNaN(Top) ? 0 : Top) + ShadowMargin;
+            double visW = _isExpanded
+                ? (_expandedShell.ActualWidth > 1 ? _expandedShell.ActualWidth : _lastExpandedWidth)
+                : OrbSize;
+            double visH = _isExpanded ? ExpandedHeight : OrbSize;
+
+            var vb = new Rect((visX - App.WallLeft) * k, (visY - App.WallTop) * k,
+                              Math.Max(1, visW * k), Math.Max(1, visH * k));
+            var brush = target.Background as ImageBrush;
+            if (brush == null || !ReferenceEquals(brush.ImageSource, img))
+            {
+                target.Background = new ImageBrush(img)
+                {
+                    Stretch = Stretch.Fill,
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                    Viewport = new Rect(0, 0, 1, 1),
+                    Viewbox = vb
+                };
+            }
+            else brush.Viewbox = vb;
+        }
+
+        public void RefreshState(bool allHidden)
+        {
+            _allHiddenState = allHidden;
+            if (!_app.Config.ShowPageHud)
+            {
+                StopOrbBreathing();
+                if (IsVisible) Hide();
+                return;
+            }
+
+            _app.Config.EnsurePages();
+            _pagesPanel.Children.Clear();
+
+            var accentCyan = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8));
+            var activeGlow = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = Color.FromRgb(0x38, 0xBD, 0xF8),
+                BlurRadius = 8,
+                ShadowDepth = 0,
+                Opacity = 0.9
+            };
+
+            if (_app.Config.PageCount <= 5)
+            {
+                for (int i = 0; i < _app.Config.PageCount; i++)
+                {
+                    int pg = i;
+                    bool active = pg == _app.Config.CurrentPage;
+                    int count = _app.CountFencesOnPage(pg);
+                    bool hasFences = count > 0;
+                    string label = _app.Config.GetPageLabel(pg);
+                    string iconKey = (pg < _app.Config.PageIcons.Count && _app.Config.PageIcons[pg] != null)
+                        ? _app.Config.PageIcons[pg] : "none";
+
+                    var fg = active
+                        ? Brushes.White
+                        : new SolidColorBrush(hasFences
+                            ? Color.FromArgb(0xDC, 0xE2, 0xE8, 0xF0)
+                            : Color.FromArgb(0x88, 0xCB, 0xD5, 0xE1));
+
+                    var tabGrid = new Grid { Height = 32 };
+                    var line = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 0, 2)
+                    };
+                    if (!string.IsNullOrWhiteSpace(iconKey) && !string.Equals(iconKey, "none", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var ic = FenceIcons.CreateIconElement(iconKey, active ? new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC)) : fg, 13);
+                        line.Children.Add(new Border
+                        {
+                            Margin = new Thickness(0, 0, 5, 0),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Child = ic
+                        });
+                    }
+                    line.Children.Add(new TextBlock
+                    {
+                        Text = label,
+                        Foreground = fg,
+                        FontSize = 12.5,
+                        FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                    tabGrid.Children.Add(line);
+
+                    // Seçili sekmede parlak elektrik mavisi alt çizgi (Dynamic Island stili)
+                    if (active)
+                    {
+                        tabGrid.Children.Add(new Border
+                        {
+                            Width = 22,
+                            Height = 2.5,
+                            CornerRadius = new CornerRadius(1.25),
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            Margin = new Thickness(0, 0, 0, 1),
+                            Background = accentCyan,
+                            Effect = activeGlow,
+                            IsHitTestVisible = false
+                        });
+                    }
+                    else if (hasFences)
+                    {
+                        tabGrid.Children.Add(new System.Windows.Shapes.Ellipse
+                        {
+                            Width = 3.5,
+                            Height = 3.5,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            Margin = new Thickness(0, 0, 0, 1.5),
+                            Fill = new SolidColorBrush(Color.FromArgb(0x66, 0x38, 0xBD, 0xF8)),
+                            IsHitTestVisible = false
+                        });
+                    }
+
+                    var b = new Button
+                    {
+                        MinWidth = 32,
+                        Height = 32,
+                        Margin = new Thickness(2, 0, 2, 0),
+                        Padding = new Thickness(10, 0, 10, 0),
+                        Cursor = Cursors.Hand,
+                        Focusable = false,
+                        AllowDrop = true,
+                        BorderThickness = new Thickness(1),
+                        Background = Brushes.Transparent,
+                        BorderBrush = Brushes.Transparent,
+                        Content = tabGrid,
+                        ToolTip = label + (hasFences ? " (" + count + " çit)" : " (boş)") + " · Sağ tık: Yönet",
+                        Template = MakeTabButtonTemplate()
+                    };
+                    b.Click += (s, e) => _app.ShowPage(pg);
+                    b.MouseRightButtonUp += (s, e) =>
+                    {
+                        e.Handled = true;
+                        ShowPageMenu(pg, b);
+                    };
+                    b.DragEnter += (s, e) =>
+                    {
+                        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+                        _dragHoverPage = pg;
+                        _dragPageTimer.Stop();
+                        _dragPageTimer.Start();
+                        b.BorderBrush = accentCyan;
+                        e.Effects = DragDropEffects.Move;
+                        e.Handled = true;
+                    };
+                    b.DragOver += (s, e) =>
+                    {
+                        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+                        e.Effects = DragDropEffects.Move;
+                        e.Handled = true;
+                    };
+                    b.DragLeave += (s, e) =>
+                    {
+                        if (_dragHoverPage == pg) { _dragHoverPage = -1; _dragPageTimer.Stop(); }
+                        b.BorderBrush = Brushes.Transparent;
+                    };
+                    b.Drop += (s, e) =>
+                    {
+                        _dragHoverPage = -1;
+                        _dragPageTimer.Stop();
+                        if (e.Data.GetDataPresent(DataFormats.FileDrop)) { _app.ShowPage(pg); e.Handled = true; }
+                    };
+                    _pagesPanel.Children.Add(b);
+                }
+            }
+            else
+            {
+                // 6+ sayfa olduğunda kompakt seçici: ‹  İş 1/6  ›
+                var navStroke = new SolidColorBrush(Color.FromArgb(0xCC, 0xE2, 0xE8, 0xF0));
+                var prevBtn = MakeActionBtn(
+                    MakeVectorIcon("M 15,6 L 9,12 L 15,18", navStroke, 14, 2.0),
+                    "Önceki sayfa");
+                prevBtn.Width = 26;
+                prevBtn.Height = 28;
+                prevBtn.Click += (s, e) => _app.ShowPage((_app.Config.CurrentPage + _app.Config.PageCount - 1) % _app.Config.PageCount);
+                _pagesPanel.Children.Add(prevBtn);
+
+                int cur = _app.Config.CurrentPage;
+                string curLbl = _app.Config.GetPageLabel(cur);
+                string curIcon = (cur < _app.Config.PageIcons.Count && _app.Config.PageIcons[cur] != null)
+                    ? _app.Config.PageIcons[cur] : "none";
+
+                var centerGrid = new Grid { Height = 32 };
+                var centerLine = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 2)
+                };
+                if (!string.IsNullOrWhiteSpace(curIcon) && !string.Equals(curIcon, "none", StringComparison.OrdinalIgnoreCase))
+                {
+                    centerLine.Children.Add(new Border
+                    {
+                        Margin = new Thickness(0, 0, 5, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = FenceIcons.CreateIconElement(curIcon, new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC)), 13)
+                    });
+                }
+                centerLine.Children.Add(new TextBlock
+                {
+                    Text = curLbl,
+                    Foreground = Brushes.White,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                centerLine.Children.Add(new TextBlock
+                {
+                    Text = "  " + (cur + 1) + "/" + _app.Config.PageCount,
+                    Foreground = new SolidColorBrush(Color.FromArgb(0x9E, 0xCB, 0xD5, 0xE1)),
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                centerGrid.Children.Add(centerLine);
+                centerGrid.Children.Add(new Border
+                {
+                    Width = 24,
+                    Height = 2.5,
+                    CornerRadius = new CornerRadius(1.25),
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 1),
+                    Background = accentCyan,
+                    Effect = activeGlow,
+                    IsHitTestVisible = false
+                });
+
+                var centerBtn = new Button
+                {
+                    Height = 32,
+                    Margin = new Thickness(2, 0, 2, 0),
+                    Padding = new Thickness(10, 0, 10, 0),
+                    Cursor = Cursors.Hand,
+                    Focusable = false,
+                    BorderThickness = new Thickness(0),
+                    Background = Brushes.Transparent,
+                    BorderBrush = Brushes.Transparent,
+                    Content = centerGrid,
+                    ToolTip = "Tüm sayfaları gör · Sağ tık: Sayfayı yönet",
+                    Template = MakeTabButtonTemplate()
+                };
+                centerBtn.Click += (s, e) => ShowAllPagesDropdown(centerBtn);
+                centerBtn.MouseRightButtonUp += (s, e) =>
+                {
+                    e.Handled = true;
+                    ShowPageMenu(cur, centerBtn);
+                };
+                _pagesPanel.Children.Add(centerBtn);
+
+                var nextBtn = MakeActionBtn(
+                    MakeVectorIcon("M 9,6 L 15,12 L 9,18", navStroke, 14, 2.0),
+                    "Sonraki sayfa");
+                nextBtn.Width = 26;
+                nextBtn.Height = 28;
+                nextBtn.Click += (s, e) => _app.ShowPage((_app.Config.CurrentPage + 1) % _app.Config.PageCount);
+                _pagesPanel.Children.Add(nextBtn);
+            }
+
+            RebuildPins();
+
+            if (!IsVisible) Show();
+            if (_app.Config.HudAutoPeek && !IsMouseOver && !_isDragging && _openMenuCount == 0)
+                SetExpanded(false);
+            else if (!_app.Config.HudAutoPeek)
+                SetExpanded(true);
+
+            PositionHud();
+        }
+    }
+
+    // =====================================================================
+    //  MANYETİK HİZALAMA KILAVUZ KATMANI (SNAP GUIDE OVERLAY)
+    // =====================================================================
+    internal sealed class SnapGuideOverlay : Window
+    {
+        private readonly Canvas _canvas = new Canvas { IsHitTestVisible = false };
+        private readonly System.Windows.Shapes.Line _vLine;
+        private readonly System.Windows.Shapes.Line _hLine;
+        private readonly Border _gapPill;
+        private readonly TextBlock _gapText;
+
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+
+        public SnapGuideOverlay()
+        {
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            ShowInTaskbar = false;
+            Topmost = true;
+            IsHitTestVisible = false;
+            ShowActivated = false;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+
+            var accent = new SolidColorBrush(Color.FromArgb(0xD9, 0x38, 0xBD, 0xF8));
+            _vLine = new System.Windows.Shapes.Line
+            {
+                Stroke = accent,
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+                Visibility = Visibility.Collapsed
+            };
+            _hLine = new System.Windows.Shapes.Line
+            {
+                Stroke = accent,
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+                Visibility = Visibility.Collapsed
+            };
+            _gapText = new TextBlock
+            {
+                Text = "12 px",
+                Foreground = Brushes.White,
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold
+            };
+            _gapPill = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x0E, 0xA5, 0xE9)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(6, 1, 6, 1),
+                Child = _gapText,
+                Visibility = Visibility.Collapsed
+            };
+
+            _canvas.Children.Add(_vLine);
+            _canvas.Children.Add(_hLine);
+            _canvas.Children.Add(_gapPill);
+            Content = _canvas;
+        }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+                SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+            }
+            catch { }
+        }
+
+        public void ShowGuides(double? x, double? y, Rect? gapRect, string gapLabel)
+        {
+            double vl = SystemParameters.VirtualScreenLeft;
+            double vt = SystemParameters.VirtualScreenTop;
+            double vw = SystemParameters.VirtualScreenWidth;
+            double vh = SystemParameters.VirtualScreenHeight;
+            Left = vl;
+            Top = vt;
+            Width = vw;
+            Height = vh;
+
+            if (x.HasValue)
+            {
+                double lx = x.Value - vl;
+                _vLine.X1 = lx; _vLine.X2 = lx;
+                _vLine.Y1 = 0;  _vLine.Y2 = vh;
+                _vLine.Visibility = Visibility.Visible;
+            }
+            else _vLine.Visibility = Visibility.Collapsed;
+
+            if (y.HasValue)
+            {
+                double ly = y.Value - vt;
+                _hLine.X1 = 0;  _hLine.X2 = vw;
+                _hLine.Y1 = ly; _hLine.Y2 = ly;
+                _hLine.Visibility = Visibility.Visible;
+            }
+            else _hLine.Visibility = Visibility.Collapsed;
+
+            if (gapRect.HasValue && !string.IsNullOrEmpty(gapLabel))
+            {
+                var r = gapRect.Value;
+                _gapText.Text = gapLabel;
+                Canvas.SetLeft(_gapPill, (r.Left + r.Width / 2.0) - vl - 20);
+                Canvas.SetTop(_gapPill, (r.Top + r.Height / 2.0) - vt - 10);
+                _gapPill.Visibility = Visibility.Visible;
+            }
+            else _gapPill.Visibility = Visibility.Collapsed;
+
+            if (!IsVisible) Show();
+        }
+
+        public void HideGuides()
+        {
+            if (IsVisible) Hide();
         }
     }
 }

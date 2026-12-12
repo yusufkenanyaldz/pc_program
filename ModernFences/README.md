@@ -55,12 +55,33 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
 - 🖱️ **Öğe menüsü:** Aç · Konumunu Aç · Yeniden Adlandır · Masaüstüne Çıkar ·
   Diskten Sil
 - 💾 **Otomatik kayıt** — konum/boyut/başlık `config.txt`'ye (atomik + yedekli)
-- ♻️ **Pencereleri Yenile** (tepsi menüsü) — çitler bir şekilde görünmez
-  kalırsa hepsini ayar dosyasından yeniden kurar; öğelere dokunmaz
 - 🔒 **Tek örnek** — ikinci kopya açılmaz, ayarlar birbirini ezmez
-- 🩺 **Tanılama** — `⋯` menüsündeki "Tanılama…" cam, köşe ve bulanık zeminin
-  durumunu tek ekranda gösterir; beklenmeyen hatalar
-  `%AppData%\ModernFences\hata.log`'a yazılır
+- ♻️ **Pencereleri Yenile** — tepsi menüsünde: çitler herhangi bir sebeple
+  görünmez kalırsa, uygulamadan çıkmadan hepsini düzenden yeniden kurar
+  (öğelere dokunmaz)
+- 🩺 **Tanılama** — başlığa sağ tık → "Tanılama…" cam, köşe, bulanık zemin ve
+  **arka plan yükünü** (hangi sistem kancası açık, bekçi/yoklama süreleri) tek
+  ekranda gösterir; beklenmeyen hatalar `%AppData%\ModernFences\hata.log`'a yazılır
+
+## CPU kullanımı
+
+Bu pencereler masaüstünde sürekli açık durduğu için arka plan yükü bilinçli
+olarak kısık tutulur:
+
+- Döngüsel/sonsuz animasyon **yoktur**. Komut çubuğundaki küre sabit durur;
+  canlılık yalnızca sayfa değişiminde tek seferlik bir vurguyla gelir.
+  (Sonsuz animasyon, katmanlı bir pencerede WPF'in render döngüsünü hiç
+  uyutmaz ve uygulama boşta dururken de CPU harcar.)
+- Z-sırası bekçisi saniyede bir çalışır ve pencere listesini **tıkta bir kez**
+  tarar; sonucu bütün çitler paylaşır.
+- Duvar kâğıdı yoklaması (dosya tarihleri) **arka iş parçacığında** yapılır,
+  5 saniyede bir; yalnızca gerçekten değiştiğinde arayüze dönülür.
+- Arama dizini düzenli aralıklarla değil, **arama penceresi açılırken**
+  (30 sn'den eskiyse) tazelenir.
+- Sistem çapında kanca kuran iki özellik vardır: *masaüstünde tekerlekle
+  sayfa çevir* ve *masaüstünde yazarak ara*. Kancalar her fare/klavye olayını
+  süreçten geçirdiği için, CPU hassas bir makinede bu ikisini kapatmak
+  gözle görülür fark yaratır. Hangisinin açık olduğu Tanılama'da yazar.
 
 ## Menüler nerede?
 
