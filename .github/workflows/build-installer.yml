@@ -20,6 +20,25 @@ permissions:
   contents: write
 
 jobs:
+  # Hizli on denetim (Linux, ~1 dk): C# kodunu Windows referans
+  # assembly'lerine karsi derler ve projenin kritik degismezlerini kontrol
+  # eder. Windows derlemesinin yakalamadigi seyleri yakalar: sonsuz
+  # animasyon, dondurulmus transform, XAML'den dusen pencere ozellikleri...
+  # Ayrintilar: tools/README.md
+  dogrula:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynagi al
+        uses: actions/checkout@v4
+
+      - name: .NET 8 kur
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Dogrula
+        run: tools/verify.sh
+
   build:
     runs-on: windows-latest
 

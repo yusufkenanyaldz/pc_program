@@ -21,6 +21,23 @@ dotnet run
 Visual Studio kullanıyorsanız kökteki `ModernFences.sln` dosyasını açıp F5.
 Proje yalnızca **Windows**'ta derlenir (WPF + Windows API'leri).
 
+Windows'ta tek komutla derlemek / kurulum paketi üretmek için kökteki
+`build.cmd` (`build.cmd setup`).
+
+## Linux/macOS'ta değişiklik yapıyorsanız
+
+WPF projesi bu sistemlerde derlenmez, bu yüzden geri bildirim almak için:
+
+```bash
+tools/verify.sh
+```
+
+C# kodunu Windows referans assembly'lerine karşı derler, XAML tutarlılığını ve
+projenin kritik değişmezlerini (cam efektini öldüren ayar, CPU yakan sonsuz
+animasyon, kart stilindeki dondurulmuş transform…) kontrol eder. Her maddenin
+sebebi [tools/README.md](tools/README.md) içinde yazılı — bir denetimi
+kaldırmadan önce okuyun. Aynı betik her push'ta CI'da da çalışır.
+
 ## Not
 
 Deponun eski Python (`python_fences.py`) ve WinForms (`CSharpFences/`)
