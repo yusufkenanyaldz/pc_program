@@ -112,6 +112,9 @@ namespace ModernFences
         public bool HudAutoPeek = true;
         public bool DesktopWheelPages = true;   // masaüstünde fare tekerleğiyle sayfa çevir
         public bool DesktopTypeSearch = true;   // masaüstünde harf yazınca anında arama (ör. "eska")
+        public bool NativeMenu = true;          // öğeye sağ tıkta Windows'un kendi menüsü
+        public bool AutoSnapshot = true;        // ekran düzeni değişince otomatik düzen yedeği
+        public bool DrawToCreate = false;       // masaüstünde sağ tuşla sürükleyerek çit çiz
         public string TutanakTemplate = "";     // şablon tutanak dosyası (.docx/.xlsx)
         public List<TutanakEntry> Tutanaklar = new List<TutanakEntry>();
     }
@@ -211,9 +214,15 @@ namespace ModernFences
                     Dispatcher.BeginInvoke(new Action(ScheduleWallpaperRebuild));
             };
             // Çözünürlük değişince boyut değişir: beklemeden yeniden kur.
+            // Ayrıca çit yerleşimi bu anda bozulabildiği için, DEĞİŞİKLİKTEN
+            // ÖNCEKİ düzen otomatik yedeklenir; ikinci ekran çıkarıldığında
+            // düzeni tek tıkla geri almak için tek şansımız bu.
             SystemEvents.DisplaySettingsChanged += (s, ev) =>
+            {
+                AutoSnapshotNow();
                 Dispatcher.BeginInvoke(new Action(BuildWallpaper),
                     System.Windows.Threading.DispatcherPriority.Background);
+            };
 
             // Masaüstüne dönüldüğünde Explorer WorkerW'yi öne alıyor ve
             // çitler onun arkasında kalıyordu. Masaüstü öne geldiğinde
@@ -248,11 +257,13 @@ namespace ModernFences
             SetupHotkeys();
             StartDesktopWatcher();
             SetupTray();
-            if (Config.DoubleClickHide || Config.DesktopWheelPages) InstallMouseHook();
+            if (Config.DoubleClickHide || Config.DesktopWheelPages || Config.DrawToCreate)
+                InstallMouseHook();
             if (Config.DesktopTypeSearch) InstallKeyboardHook();
             StartSearchIndexer();
             _pageHud = new PageSwitcherHud(this);
             ApplyPageVisibility();
+            SyncQuickAccessFolder();
 
             // Kayıt defterindeki gerçekle eşitle: kurulum sihirbazı da bu
             // anahtarı yazabiliyor; ayrıca program taşınmışsa yol eskimiştir.
@@ -570,6 +581,11 @@ namespace ModernFences
             {
                 var menu = new Forms.ContextMenuStrip();
                 menu.Items.Add("Çitlerde Ara (Ctrl+Alt+Space)").Click += (s, e) => ShowQuickSearch();
+                menu.Items.Add("Hızlı Erişim Klasörünü Aç (ModernFences)").Click += (s, e) =>
+                {
+                    SyncQuickAccessFolder(forcePin: true);
+                    try { Process.Start(new ProcessStartInfo { FileName = QuickAccessDir, UseShellExecute = true }); } catch { }
+                };
                 menu.Items.Add(new Forms.ToolStripSeparator());
                 menu.Items.Add("Tümünü Göster").Click += (s, e) => ShowAllFences();
                 menu.Items.Add("Pencereleri Yenile").Click += (s, e) => RebuildAllWindows();
@@ -631,10 +647,39 @@ namespace ModernFences
                 dbl.Click += (s, e) =>
                 {
                     Config.DoubleClickHide = dbl.Checked;
-                    if (dbl.Checked || Config.DesktopWheelPages) InstallMouseHook(); else RemoveMouseHook();
+                    RefreshMouseHook();
                     SaveConfig();
                 };
                 menu.Items.Add(dbl);
+
+                var nat = new Forms.ToolStripMenuItem("Öğelerde Windows'un Kendi Sağ Tık Menüsü")
+                {
+                    Checked = Config.NativeMenu,
+                    CheckOnClick = true
+                };
+                nat.Click += (s, e) => { Config.NativeMenu = nat.Checked; SaveConfig(); };
+                menu.Items.Add(nat);
+
+                var draw = new Forms.ToolStripMenuItem("Masaüstünde Sürükleyerek Çit Çiz (sağ tuş)")
+                {
+                    Checked = Config.DrawToCreate,
+                    CheckOnClick = true
+                };
+                draw.Click += (s, e) =>
+                {
+                    Config.DrawToCreate = draw.Checked;
+                    RefreshMouseHook();
+                    SaveConfig();
+                };
+                menu.Items.Add(draw);
+
+                var auto = new Forms.ToolStripMenuItem("Ekran Değişince Düzeni Otomatik Yedekle")
+                {
+                    Checked = Config.AutoSnapshot,
+                    CheckOnClick = true
+                };
+                auto.Click += (s, e) => { Config.AutoSnapshot = auto.Checked; SaveConfig(); };
+                menu.Items.Add(auto);
 
                 menu.Items.Add(new Forms.ToolStripSeparator());
                 menu.Items.Add("Çıkış").Click += (s, e) => ExitApp();
@@ -719,12 +764,168 @@ namespace ModernFences
             return p;
         }
 
+        // Hızlı Erişim (Quick Access) klasörü: tarayıcıdan "Dosya Yükle" dediğinde
+        // tüm çitler gerçek adlarıyla sol menüde tek tıkla görünür (dosya kopyalamaz, NTFS junction).
+        public static readonly string QuickAccessDir =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ModernFences");
+        private static readonly string QuickAccessPinMarker = Path.Combine(BaseDir, ".qa_pinned");
+        private readonly object _qaLock = new object();
+
+        public void SyncQuickAccessFolder(bool forcePin = false)
+        {
+            FenceData[] snapshot;
+            lock (_cfgLock) snapshot = Config.Fences.ToArray();
+            ThreadPool.QueueUserWorkItem(_ => SyncQuickAccessWorker(snapshot, forcePin));
+        }
+
+        private void SyncQuickAccessWorker(FenceData[] fences, bool forcePin)
+        {
+            lock (_qaLock)
+            {
+                try
+                {
+                    Directory.CreateDirectory(QuickAccessDir);
+                    var desired = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var f in fences)
+                    {
+                        string target = !string.IsNullOrWhiteSpace(f.PortalPath) ? f.PortalPath : StorePathFor(f);
+                        if (string.IsNullOrWhiteSpace(target) || target.StartsWith("\\")) continue;
+                        if (!Directory.Exists(target)) continue;
+
+                        string clean = SanitizeFolderName(f.Title);
+                        string linkName = clean;
+                        int n = 2;
+                        while (desired.ContainsKey(linkName)) linkName = clean + " (" + (n++) + ")";
+                        desired[linkName] = target;
+                    }
+
+                    // Yalnızca artık kullanılmayan NTFS junction (ReparsePoint) bağlantılarını kaldır; gerçek dosyalara asla dokunma.
+                    foreach (var existing in Directory.GetDirectories(QuickAccessDir))
+                    {
+                        try
+                        {
+                            if ((File.GetAttributes(existing) & FileAttributes.ReparsePoint) == 0) continue;
+                            string nm = Path.GetFileName(existing);
+                            if (!desired.ContainsKey(nm))
+                                Directory.Delete(existing, false);
+                        }
+                        catch { }
+                    }
+
+                    foreach (var kv in desired)
+                    {
+                        string linkPath = Path.Combine(QuickAccessDir, kv.Key);
+                        if (Directory.Exists(linkPath))
+                        {
+                            try
+                            {
+                                if ((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0)
+                                {
+                                    Directory.Delete(linkPath, false);
+                                }
+                                else continue;
+                            }
+                            catch { continue; }
+                        }
+                        CreateDirectoryJunction(linkPath, kv.Value);
+                    }
+
+                    if (forcePin || !File.Exists(QuickAccessPinMarker))
+                    {
+                        if (PinFolderToQuickAccess(QuickAccessDir))
+                        {
+                            try
+                            {
+                                Directory.CreateDirectory(BaseDir);
+                                File.WriteAllText(QuickAccessPinMarker, "1");
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch (Exception ex) { LogError(ex); }
+            }
+        }
+
+        private static string SanitizeFolderName(string title)
+        {
+            string s = string.IsNullOrWhiteSpace(title) ? "Çit" : title.Trim();
+            foreach (char c in Path.GetInvalidFileNameChars())
+                s = s.Replace(c, '_');
+            s = s.Trim('.', ' ');
+            return string.IsNullOrEmpty(s) ? "Çit" : s;
+        }
+
+        private static void CreateDirectoryJunction(string linkPath, string targetPath)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c mklink /J \"" + linkPath + "\" \"" + targetPath + "\"",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p != null) p.WaitForExit(2000);
+                }
+            }
+            catch { }
+        }
+
+        private static bool PinFolderToQuickAccess(string folderPath)
+        {
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellType == null) return false;
+                object shell = Activator.CreateInstance(shellType);
+                object folder = shellType.InvokeMember(
+                    "NameSpace",
+                    System.Reflection.BindingFlags.InvokeMethod,
+                    null, shell, new object[] { folderPath });
+                if (folder == null) return false;
+                object self = folder.GetType().InvokeMember(
+                    "Self",
+                    System.Reflection.BindingFlags.GetProperty,
+                    null, folder, null);
+                if (self == null) return false;
+                self.GetType().InvokeMember(
+                    "InvokeVerb",
+                    System.Reflection.BindingFlags.InvokeMethod,
+                    null, self, new object[] { "pintohome" });
+                return true;
+            }
+            catch { return false; }
+        }
+
         private void OpenFence(FenceData d)
         {
             var w = new MainWindow(this, d);
             _windows.Add(w);
             w.Closed += (s, e) => _windows.Remove(w);
             w.Show();
+        }
+
+        /// <summary>Verilen ekran dikdörtgeninde yeni çit açar (çizerek oluşturma).</summary>
+        public void NewFenceAt(double x, double y, double w, double h)
+        {
+            var d = new FenceData
+            {
+                Title = "YENİ PENCERE",
+                X = (int)Math.Round(x),
+                Y = (int)Math.Round(y),
+                Width = (int)Math.Max(180, Math.Round(w)),
+                Height = (int)Math.Max(120, Math.Round(h)),
+                Page = Config.CurrentPage
+            };
+            lock (_cfgLock) Config.Fences.Add(d);
+            OpenFence(d);
+            SaveConfig();
+            if (_pageHud != null) _pageHud.RefreshState(_allHidden);
         }
 
         public void NewFence()
@@ -880,8 +1081,7 @@ namespace ModernFences
         public void SetDesktopWheelPages(bool on)
         {
             Config.DesktopWheelPages = on;
-            if (on || Config.DoubleClickHide) InstallMouseHook();
-            else RemoveMouseHook();
+            RefreshMouseHook();
             SaveConfig();
         }
 
@@ -1180,19 +1380,29 @@ namespace ModernFences
             return dst;
         }
 
-        // Taşı; aynı disk değilse (Move IOException verir) kopyala+sil ile sürdür.
+        // Taşı; bulut dosyalarında (OneDrive/Google Drive/iCloud) veya farklı disk/köklerde
+        // Windows Kabuğu (SHFileOperation) ile doğal indirme + taşıma yapar, gerekirse kopyala+sil'e düşer.
         public static void MovePath(string src, string dst, bool isDir)
         {
             try
             {
+                // Bulut yer tutucusuysa (Files On-Demand) doğrudan Windows Kabuğu üzerinden taşı
+                if (Native.IsCloudPlaceholder(src))
+                {
+                    if (Native.ShellMoveOrCopy(src, dst, false)) return;
+                }
+
                 try
                 {
                     if (isDir) Directory.Move(src, dst);
                     else File.Move(src, dst);
                     return;
                 }
-                catch (IOException) { }                     // farklı disk / sürücü
-                catch (UnauthorizedAccessException) { }     // Move izni yok, kopyalama olabilir
+                catch (IOException) { }                     // farklı disk / OneDrive kökü / bulut hatası
+                catch (UnauthorizedAccessException) { }     // Move izni yok, kabuk veya kopyalama olabilir
+
+                // Kabuk taşıması (OneDrive alt klasörleri ve farklı sürücüler dahil)
+                if (Native.ShellMoveOrCopy(src, dst, false)) return;
 
                 if (isDir)
                 {
@@ -1209,6 +1419,21 @@ namespace ModernFences
             {
                 // Explorer taşınan öğeyi kendiliğinden fark etmiyor; masaüstü
                 // simgesi bir süre asılı kalıyordu. Kabuğa açıkça haber ver.
+                NotifyShell(src, dst);
+            }
+        }
+
+        // Yalnızca kopyalamaya izin veren bulut/sanal kaynaklar için kopyalama
+        public static void CopyPath(string src, string dst, bool isDir)
+        {
+            try
+            {
+                if (Native.ShellMoveOrCopy(src, dst, true)) return;
+                if (isDir) CopyDirectory(src, dst);
+                else File.Copy(src, dst, false);
+            }
+            finally
+            {
                 NotifyShell(src, dst);
             }
         }
@@ -1372,6 +1597,18 @@ namespace ModernFences
                     {
                         cfg.DesktopTypeSearch = line.EndsWith("1");
                     }
+                    else if (line.StartsWith("NATIVEMENU="))
+                    {
+                        cfg.NativeMenu = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("AUTOSNAP="))
+                    {
+                        cfg.AutoSnapshot = line.EndsWith("1");
+                    }
+                    else if (line.StartsWith("DRAWCREATE="))
+                    {
+                        cfg.DrawToCreate = line.EndsWith("1");
+                    }
                     else if (line.StartsWith("TUTANAKTEMPLATE="))
                     {
                         cfg.TutanakTemplate = Uri.UnescapeDataString(line.Substring("TUTANAKTEMPLATE=".Length));
@@ -1496,6 +1733,7 @@ namespace ModernFences
                     if (File.Exists(ConfigPath)) File.Delete(ConfigPath);
                     File.Move(tmp, ConfigPath);
                 }
+                SyncQuickAccessFolder();
             }
             catch (Exception ex) { LogError(ex); }
         }
@@ -1527,6 +1765,9 @@ namespace ModernFences
                         + Config.HudX.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|"
                         + Config.HudY.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 sb.AppendLine("HUDAUTOHIDE=" + (Config.HudAutoPeek ? "1" : "0"));
+                sb.AppendLine("NATIVEMENU=" + (Config.NativeMenu ? "1" : "0"));
+                sb.AppendLine("AUTOSNAP=" + (Config.AutoSnapshot ? "1" : "0"));
+                sb.AppendLine("DRAWCREATE=" + (Config.DrawToCreate ? "1" : "0"));
                 if (Config.DockPins != null)
                     foreach (var pin in Config.DockPins)
                         if (!string.IsNullOrWhiteSpace(pin))
@@ -1715,9 +1956,13 @@ namespace ModernFences
                 sb.Append("fare kancası (sistem çapında): ")
                   .Append(_mouseHook != IntPtr.Zero ? "AÇIK" : "kapalı");
                 if (_mouseHook != IntPtr.Zero)
-                    sb.Append(Config.DesktopWheelPages
-                        ? "  ← masaüstünde tekerlekle sayfa"
-                        : "  ← masaüstüne çift tıkla gizle");
+                {
+                    var nedenler = new List<string>();
+                    if (Config.DesktopWheelPages) nedenler.Add("tekerlekle sayfa");
+                    if (Config.DoubleClickHide) nedenler.Add("çift tıkla gizle");
+                    if (Config.DrawToCreate) nedenler.Add("çizerek çit");
+                    sb.Append("  ← ").Append(string.Join(", ", nedenler));
+                }
                 sb.Append("\n");
                 sb.Append("klavye kancası (sistem çapında): ")
                   .Append(_keyHook != IntPtr.Zero ? "AÇIK  ← masaüstünde yazarak ara" : "kapalı").Append("\n");
@@ -1729,7 +1974,11 @@ namespace ModernFences
                   .Append(_wallWatch != null && _wallWatch.IsEnabled
                       ? ((int)_wallWatch.Interval.TotalMilliseconds) + " ms (arka iş parçacığı)"
                       : "kapalı").Append("\n");
-                sb.Append("arama dizini: istek üzerine (düzenli tarama yok)");
+                sb.Append("arama dizini: istek üzerine (düzenli tarama yok)\n");
+                sb.Append("windows sağ tık menüsü: ").Append(Config.NativeMenu ? "açık" : "kapalı").Append("\n");
+                sb.Append("sürükleyerek çit çiz: ").Append(Config.DrawToCreate ? "açık" : "kapalı").Append("\n");
+                sb.Append("otomatik düzen yedeği: ").Append(Config.AutoSnapshot ? "açık" : "kapalı")
+                  .Append("  (yedek sayısı: ").Append(GetSnapshots().Count).Append(")");
                 return sb.ToString();
             }
         }
@@ -2034,14 +2283,52 @@ namespace ModernFences
             catch { }
         }
 
+        public const string AutoSnapshotPrefix = "oto-";
+        private DateTime _lastAutoSnap = DateTime.MinValue;
+
+        /// <summary>
+        /// Ekran düzeni değişmeden önceki yerleşimi yedekler. Takılıp çıkarılan
+        /// bir monitör saniyeler içinde birkaç olay üretebildiği için 30 saniyede
+        /// bir alınır; en yeni 5 otomatik yedek saklanır.
+        /// </summary>
+        public void AutoSnapshotNow()
+        {
+            try
+            {
+                if (!Config.AutoSnapshot) return;
+                if ((DateTime.UtcNow - _lastAutoSnap).TotalSeconds < 30) return;
+                _lastAutoSnap = DateTime.UtcNow;
+
+                SaveSnapshot(AutoSnapshotPrefix + DateTime.Now.ToString("yyyy-MM-dd HH.mm"));
+
+                // Eskileri temizle: yalnızca son 5 otomatik yedek kalsın.
+                var autos = new List<string>();
+                foreach (var n in GetSnapshots())
+                    if (n.StartsWith(AutoSnapshotPrefix, StringComparison.Ordinal)) autos.Add(n);
+                autos.Sort(StringComparer.Ordinal);
+                for (int i = 0; i < autos.Count - 5; i++)
+                {
+                    try { File.Delete(Path.Combine(SnapshotsDir, autos[i] + ".txt")); }
+                    catch { }
+                }
+            }
+            catch (Exception ex) { LogError(ex); }
+        }
+
         public List<string> GetSnapshots()
         {
             var list = new List<string>();
             try
             {
                 if (Directory.Exists(SnapshotsDir))
+                {
+                    var files = new List<FileInfo>();
                     foreach (var f in Directory.GetFiles(SnapshotsDir, "*.txt"))
-                        list.Add(Path.GetFileNameWithoutExtension(f));
+                        files.Add(new FileInfo(f));
+                    files.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                    foreach (var fi in files)
+                        list.Add(Path.GetFileNameWithoutExtension(fi.Name));
+                }
             }
             catch { }
             return list;
@@ -2242,6 +2529,18 @@ namespace ModernFences
         private const int WM_KEYDOWN = 0x0100;
         private const int WM_LBUTTONDOWN = 0x0201;
         private const int WM_MOUSEWHEEL = 0x020A;
+        private const int WM_RBUTTONDOWN = 0x0204;
+        private const int WM_RBUTTONUP = 0x0205;
+        private const int WM_MOUSEMOVE = 0x0200;
+
+        /// <summary>Fare kancasini, onu isteyen ozelliklerden en az biri acikken kurar.</summary>
+        private void RefreshMouseHook()
+        {
+            if (Config.DoubleClickHide || Config.DesktopWheelPages || Config.DrawToCreate)
+                InstallMouseHook();
+            else
+                RemoveMouseHook();
+        }
 
         private void InstallMouseHook()
         {
@@ -2316,6 +2615,48 @@ namespace ModernFences
                             _lastDownY = info.pt.Y;
                         }
                     }
+                    else if (msg == WM_RBUTTONDOWN && Config.DrawToCreate)
+                    {
+                        // Masaüstünde boş alanda sağ tuşa basıldı: sürüklemeye
+                        // dönüşürse çit çizeriz. Basılı tutma TEK BAŞINA bir şey
+                        // yapmaz; kullanıcı kıpırdamazsa Explorer'ın kendi menüsü
+                        // normal şekilde açılır (olayı yutmuyoruz).
+                        var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        if (IsEmptyDesktopUnderCursor())
+                        {
+                            _drawDownX = info.pt.X;
+                            _drawDownY = info.pt.Y;
+                            _drawArmed = true;
+                            _drawing = false;
+                        }
+                        else _drawArmed = false;
+                    }
+                    else if (msg == WM_MOUSEMOVE && _drawArmed)
+                    {
+                        var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        int dx = Math.Abs(info.pt.X - _drawDownX);
+                        int dy = Math.Abs(info.pt.Y - _drawDownY);
+                        if (_drawing || dx > 12 || dy > 12)
+                        {
+                            _drawing = true;
+                            int x = info.pt.X, y = info.pt.Y;
+                            Dispatcher.BeginInvoke(new Action(() => ShowDrawBox(x, y)));
+                        }
+                    }
+                    else if (msg == WM_RBUTTONUP && _drawArmed)
+                    {
+                        _drawArmed = false;
+                        if (_drawing)
+                        {
+                            _drawing = false;
+                            var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                            int x = info.pt.X, y = info.pt.Y;
+                            Dispatcher.BeginInvoke(new Action(() => FinishDrawBox(x, y)));
+                            // Sürükleme oldu: Explorer'ın masaüstü menüsü AÇILMASIN.
+                            // (Sürükleme olmadıysa buraya hiç girmeyiz, menü normal açılır.)
+                            return new IntPtr(1);
+                        }
+                    }
                     else if (msg == WM_MOUSEWHEEL && Config.DesktopWheelPages)
                     {
                         int now = Environment.TickCount;
@@ -2354,7 +2695,7 @@ namespace ModernFences
                                 || (GetAsyncKeyState(0x12) & 0x8000) != 0  // Alt
                                 || (GetAsyncKeyState(0x5B) & 0x8000) != 0  // LWin
                                 || (GetAsyncKeyState(0x5C) & 0x8000) != 0; // RWin
-                    if (!modDown && Native.IsDesktopForeground())
+                    if (!modDown && Native.IsDesktopReadyForTypeSearch())
                     {
                         var kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
                         var ks = new byte[256];
@@ -2376,6 +2717,36 @@ namespace ModernFences
             }
             catch { }
             return CallNextHookEx(_keyHook, nCode, wParam, lParam);
+        }
+
+        // --- çizerek oluşturma durumu ---
+        private bool _drawArmed;
+        private bool _drawing;
+        private int _drawDownX, _drawDownY;
+        private DrawBoxOverlay _drawOverlay;
+
+        private void ShowDrawBox(int x, int y)
+        {
+            try
+            {
+                if (_drawOverlay == null) _drawOverlay = new DrawBoxOverlay();
+                _drawOverlay.Update(_drawDownX, _drawDownY, x, y);
+            }
+            catch (Exception ex) { LogError(ex); }
+        }
+
+        private void FinishDrawBox(int x, int y)
+        {
+            try
+            {
+                if (_drawOverlay != null) _drawOverlay.HideBox();
+                double dipX, dipY, dipW, dipH;
+                DrawBoxOverlay.ToDip(_drawDownX, _drawDownY, x, y,
+                                     out dipX, out dipY, out dipW, out dipH);
+                if (dipW < 80 || dipH < 60) return;   // kazara küçük sürükleme
+                NewFenceAt(dipX, dipY, dipW, dipH);
+            }
+            catch (Exception ex) { LogError(ex); }
         }
 
         private static bool IsDesktopUnderCursor()
@@ -3136,6 +3507,35 @@ namespace ModernFences
             return IntPtr.Zero;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUIRECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public GUIRECT rcCaret;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        private const uint GUI_INMENUMODE = 0x00000004;
+        private const uint GUI_POPUPMENUMODE = 0x00000010;
+
         /// <summary>Kullanıcı şu an masaüstünde mi?</summary>
         public static bool IsDesktopForeground()
         {
@@ -3146,6 +3546,64 @@ namespace ModernFences
                 return IsDesktopClass(sb.ToString());
             }
             catch { return false; }
+        }
+
+        /// <summary>
+        /// Masaüstü ön planda mı VE kullanıcı o an dosya/klasör yeniden adlandırmıyor,
+        /// bir metin kutusuna yazmıyor veya sağ tık menüsünde değil mi?
+        /// </summary>
+        public static bool IsDesktopReadyForTypeSearch()
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+
+                var sb = new System.Text.StringBuilder(64);
+                GetClassName(fg, sb, sb.Capacity);
+                if (!IsDesktopClass(sb.ToString())) return false;
+
+                // 1. Ön plandaki iş parçacığının odak/imleç/menü durumunu kontrol et (bloklamaz)
+                uint pid;
+                uint tid = GetWindowThreadProcessId(fg, out pid);
+                if (tid != 0)
+                {
+                    var gti = new GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)) };
+                    if (GetGUIThreadInfo(tid, ref gti))
+                    {
+                        if (gti.hwndCaret != IntPtr.Zero) return false;
+                        if ((gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0) return false;
+
+                        if (gti.hwndFocus != IntPtr.Zero)
+                        {
+                            sb.Length = 0;
+                            GetClassName(gti.hwndFocus, sb, sb.Capacity);
+                            string fcls = sb.ToString();
+                            if (fcls.IndexOf("Edit", StringComparison.OrdinalIgnoreCase) >= 0
+                                || fcls.IndexOf("TextBox", StringComparison.OrdinalIgnoreCase) >= 0)
+                                return false;
+                        }
+                    }
+                }
+
+                // 2. Masaüstü SysListView32 içinde aktif bir "Edit" (yeniden adlandırma) kontrolü var mı?
+                if (HasDesktopInlineEdit(fg)) return false;
+                IntPtr host = FindDesktopHost();
+                if (host != IntPtr.Zero && host != fg && HasDesktopInlineEdit(host)) return false;
+
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool HasDesktopInlineEdit(IntPtr desktopWindow)
+        {
+            IntPtr defView = FindWindowEx(desktopWindow, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (defView == IntPtr.Zero) return false;
+            IntPtr listView = FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
+            if (listView == IntPtr.Zero) return false;
+            IntPtr edit = FindWindowEx(listView, IntPtr.Zero, "Edit", null);
+            return edit != IntPtr.Zero && IsWindowVisible(edit);
         }
 
         /// <summary>
@@ -3505,6 +3963,40 @@ namespace ModernFences
                 int res = SHFileOperation(ref op);
                 ClearIconCache();
                 return res == 0 && op.fAnyOperationsAborted == 0;
+            }
+            catch { return false; }
+        }
+
+        // OneDrive / iCloud / Dropbox / Google Drive "Yalnızca Çevrimiçi" (Files On-Demand) kontrolü
+        private const uint FILE_ATTRIBUTE_OFFLINE = 0x00001000;
+        private const uint FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000;
+        private const uint FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000;
+
+        public static bool IsCloudPlaceholder(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                uint attrs = (uint)File.GetAttributes(path);
+                return (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) != 0;
+            }
+            catch { return false; }
+        }
+
+        public static bool ShellMoveOrCopy(string src, string dst, bool copyOnly)
+        {
+            if (string.IsNullOrWhiteSpace(src) || string.IsNullOrWhiteSpace(dst)) return false;
+            try
+            {
+                var op = new SHFILEOPSTRUCT
+                {
+                    wFunc = copyOnly ? 0x0002u : 0x0001u, // FO_COPY / FO_MOVE
+                    pFrom = src + "\0\0",
+                    pTo = dst + "\0\0",
+                    fFlags = 0x0040 | 0x0010 | 0x0200 | 0x0400 // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI
+                };
+                int res = SHFileOperation(ref op);
+                return res == 0 && op.fAnyOperationsAborted == 0 && (File.Exists(dst) || Directory.Exists(dst));
             }
             catch { return false; }
         }
@@ -4217,7 +4709,15 @@ namespace ModernFences
             {
                 Text = "Ctrl + Alt + Space  →  Tüm çitlerde hızlı arama\n"
                      + "Ctrl + Alt + F  →  Çitleri 3 saniye öne getir (Peek)\n"
-                     + "Ctrl + Alt + H  →  Tüm çitleri gizle / göster",
+                     + "Ctrl + Alt + H  →  Tüm çitleri gizle / göster\n"
+                     + "\nÇitin içinde:\n"
+                     + "Ctrl + tık  →  öğeyi seçime ekle / çıkar\n"
+                     + "Shift + tık  →  aradaki tüm öğeleri seç\n"
+                     + "Boş alanda sürükle  →  kement ile seç\n"
+                     + "Ctrl + A  →  tümünü seç     Esc  →  seçimi bırak\n"
+                     + "F2  →  yeniden adlandır     Enter  →  aç\n"
+                     + "Delete  →  geri dönüşüm kutusu     Shift + Delete  →  diskten sil\n"
+                     + "Ctrl + C / Ctrl + X / Ctrl + V  →  kopyala / kes / yapıştır",
                 FontSize = 12,
                 LineHeight = 20,
                 Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF))
@@ -4604,7 +5104,8 @@ namespace ModernFences
             var panel = new StackPanel { Margin = new Thickness(16, 12, 16, 16) };
             panel.Children.Add(new TextBlock
             {
-                Text = "Masaüstü düzeninin fotoğrafını al; bir şey bozulursa geri yükle.",
+                Text = "Masaüstü düzeninin fotoğrafını al; bir şey bozulursa geri yükle. "
+                     + "\"oto-\" ile başlayanlar, ekran düzenin değiştiğinde kendiliğinden alınır (son 5 tanesi tutulur).",
                 Foreground = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0)),
                 FontSize = 13,
                 TextWrapping = TextWrapping.Wrap,
@@ -7094,6 +7595,109 @@ namespace ModernFences
     // =====================================================================
     //  MANYETİK HİZALAMA KILAVUZ KATMANI (SNAP GUIDE OVERLAY)
     // =====================================================================
+    // =========================================================================
+    //  CIZEREK CIT OLUSTURMA: masaustunde sag tusla suruklenirken gorunen
+    //  kesikli dikdortgen. Tiklama almaz (WS_EX_TRANSPARENT), etkinlesmez.
+    // =========================================================================
+    internal sealed class DrawBoxOverlay : Window
+    {
+        private readonly System.Windows.Shapes.Rectangle _box;
+        private readonly TextBlock _hint;
+
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+
+        /// <summary>Fiziksel piksel -> WPF birimi (DIP). Yuksek DPI'da sart.</summary>
+        public static void ToDip(int x1, int y1, int x2, int y2,
+                                 out double x, out double y, out double w, out double h)
+        {
+            double sx = 1.0, sy = 1.0;
+            try
+            {
+                var src = PresentationSource.FromVisual(Application.Current.MainWindow ?? new Window());
+                if (src != null && src.CompositionTarget != null)
+                {
+                    sx = src.CompositionTarget.TransformToDevice.M11;
+                    sy = src.CompositionTarget.TransformToDevice.M22;
+                }
+            }
+            catch { }
+            if (sx <= 0) sx = 1.0;
+            if (sy <= 0) sy = 1.0;
+            x = Math.Min(x1, x2) / sx;
+            y = Math.Min(y1, y2) / sy;
+            w = Math.Abs(x2 - x1) / sx;
+            h = Math.Abs(y2 - y1) / sy;
+        }
+
+        public DrawBoxOverlay()
+        {
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            ShowInTaskbar = false;
+            Topmost = true;
+            IsHitTestVisible = false;
+            ShowActivated = false;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+
+            var accent = new SolidColorBrush(Color.FromArgb(0xE6, 0x38, 0xBD, 0xF8));
+            _box = new System.Windows.Shapes.Rectangle
+            {
+                Stroke = accent,
+                StrokeThickness = 2,
+                StrokeDashArray = new DoubleCollection { 5, 3 },
+                Fill = new SolidColorBrush(Color.FromArgb(0x30, 0x38, 0xBD, 0xF8)),
+                RadiusX = 8,
+                RadiusY = 8
+            };
+            _hint = new TextBlock
+            {
+                Text = "Burada çit oluştur",
+                Foreground = Brushes.White,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(10, 8, 10, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            var grid = new Grid();
+            grid.Children.Add(_box);
+            grid.Children.Add(_hint);
+            Content = grid;
+
+            SourceInitialized += (s, e) =>
+            {
+                var h = new WindowInteropHelper(this).Handle;
+                int ex = GetWindowLong(h, GWL_EXSTYLE);
+                SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+            };
+        }
+
+        public void Update(int x1, int y1, int x2, int y2)
+        {
+            double x, y, w, h;
+            ToDip(x1, y1, x2, y2, out x, out y, out w, out h);
+            if (w < 2 || h < 2) return;
+            Left = x; Top = y; Width = w; Height = h;
+            _hint.Visibility = (w > 150 && h > 50) ? Visibility.Visible : Visibility.Collapsed;
+            if (!IsVisible) Show();
+        }
+
+        public void HideBox()
+        {
+            if (IsVisible) Hide();
+        }
+    }
+
     internal sealed class SnapGuideOverlay : Window
     {
         private readonly Canvas _canvas = new Canvas { IsHitTestVisible = false };
@@ -7220,6 +7824,294 @@ namespace ModernFences
         public void HideGuides()
         {
             if (IsVisible) Hide();
+        }
+    }
+
+    // =========================================================================
+    //  GERCEK WINDOWS SAG TIK MENUSU (shell context menu)
+    //
+    //  Explorer'in dosyalara sag tiklaninca gosterdigi menunun ta kendisi:
+    //  WinRAR, 7-Zip, "Birlikte Ac", "Gonder", "Ozellikler", bulut saglayicilari...
+    //  Kendi cam menumuz bunlari gosteremiyordu.
+    //
+    //  Akis: yol -> PIDL -> ust klasorun IShellFolder'i -> IContextMenu ->
+    //  HMENU doldur -> TrackPopupMenuEx -> secilen komutu InvokeCommand ile calistir.
+    //
+    //  IContextMenu2/3 mesaj yonlendirmesi SART: olmazsa "7-Zip >" gibi alt
+    //  menuler bos acilir, bazi uzantilar da hic cizilmez.
+    //
+    //  Her sey try/catch icinde; basarisiz olursa false doner ve cagiran taraf
+    //  kendi cam menusunu gosterir. Yani en kotu ihtimalde eski davranis.
+    // =========================================================================
+    internal static class ShellMenu
+    {
+        private const uint CMF_NORMAL = 0x00000000;
+        private const uint CMF_EXPLORE = 0x00000004;
+        private const uint CMF_EXTENDEDVERBS = 0x00000100;
+
+        private const uint TPM_RETURNCMD = 0x0100;
+        private const uint TPM_RIGHTBUTTON = 0x0002;
+        private const uint TPM_LEFTALIGN = 0x0000;
+
+        private const int WM_INITMENUPOPUP = 0x0117;
+        private const int WM_DRAWITEM = 0x002B;
+        private const int WM_MEASUREITEM = 0x002C;
+        private const int WM_MENUCHAR = 0x0120;
+
+        private const uint CMD_FIRST = 1;
+        private const uint CMD_LAST = 0x7FFF;
+
+        private const uint GCS_VERBW = 0x00000004;
+
+        private static Guid IID_IShellFolder = new Guid("000214E6-0000-0000-C000-000000000046");
+        private static Guid IID_IContextMenu = new Guid("000214E4-0000-0000-C000-000000000046");
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
+         Guid("000214E6-0000-0000-C000-000000000046")]
+        private interface IShellFolder
+        {
+            // Vtable sirasi onemli: kullanmadiklarimiz da slot isgal etmeli.
+            [PreserveSig] int ParseDisplayName(IntPtr hwnd, IntPtr pbc, [MarshalAs(UnmanagedType.LPWStr)] string pszDisplayName,
+                                               ref uint pchEaten, out IntPtr ppidl, ref uint pdwAttributes);
+            [PreserveSig] int EnumObjects(IntPtr hwnd, int grfFlags, out IntPtr ppenumIDList);
+            [PreserveSig] int BindToObject(IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+            [PreserveSig] int BindToStorage(IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+            [PreserveSig] int CompareIDs(IntPtr lParam, IntPtr pidl1, IntPtr pidl2);
+            [PreserveSig] int CreateViewObject(IntPtr hwndOwner, ref Guid riid, out IntPtr ppv);
+            [PreserveSig] int GetAttributesOf(uint cidl, [MarshalAs(UnmanagedType.LPArray)] IntPtr[] apidl, ref uint rgfInOut);
+            [PreserveSig] int GetUIObjectOf(IntPtr hwndOwner, uint cidl, [MarshalAs(UnmanagedType.LPArray)] IntPtr[] apidl,
+                                            ref Guid riid, IntPtr rgfReserved, out IntPtr ppv);
+            [PreserveSig] int GetDisplayNameOf(IntPtr pidl, uint uFlags, IntPtr pName);
+            [PreserveSig] int SetNameOf(IntPtr hwnd, IntPtr pidl, [MarshalAs(UnmanagedType.LPWStr)] string pszName,
+                                        uint uFlags, out IntPtr ppidlOut);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
+         Guid("000214E4-0000-0000-C000-000000000046")]
+        private interface IContextMenu
+        {
+            [PreserveSig] int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
+            [PreserveSig] int InvokeCommand(ref CMINVOKECOMMANDINFOEX pici);
+            [PreserveSig] int GetCommandString(IntPtr idCmd, uint uType, IntPtr pReserved,
+                                               [MarshalAs(UnmanagedType.LPArray)] byte[] pszName, int cchMax);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
+         Guid("000214F4-0000-0000-C000-000000000046")]
+        private interface IContextMenu2
+        {
+            [PreserveSig] int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
+            [PreserveSig] int InvokeCommand(ref CMINVOKECOMMANDINFOEX pici);
+            [PreserveSig] int GetCommandString(IntPtr idCmd, uint uType, IntPtr pReserved,
+                                               [MarshalAs(UnmanagedType.LPArray)] byte[] pszName, int cchMax);
+            [PreserveSig] int HandleMenuMsg(uint uMsg, IntPtr wParam, IntPtr lParam);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
+         Guid("BCFCE0A0-EC17-11D0-8D10-00A0C90F2719")]
+        private interface IContextMenu3
+        {
+            [PreserveSig] int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
+            [PreserveSig] int InvokeCommand(ref CMINVOKECOMMANDINFOEX pici);
+            [PreserveSig] int GetCommandString(IntPtr idCmd, uint uType, IntPtr pReserved,
+                                               [MarshalAs(UnmanagedType.LPArray)] byte[] pszName, int cchMax);
+            [PreserveSig] int HandleMenuMsg(uint uMsg, IntPtr wParam, IntPtr lParam);
+            [PreserveSig] int HandleMenuMsg2(uint uMsg, IntPtr wParam, IntPtr lParam, out IntPtr plResult);
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+        private struct CMINVOKECOMMANDINFOEX
+        {
+            public int cbSize;
+            public int fMask;
+            public IntPtr hwnd;
+            public IntPtr lpVerb;
+            [MarshalAs(UnmanagedType.LPStr)] public string lpParameters;
+            [MarshalAs(UnmanagedType.LPStr)] public string lpDirectory;
+            public int nShow;
+            public int dwHotKey;
+            public IntPtr hIcon;
+            [MarshalAs(UnmanagedType.LPStr)] public string lpTitle;
+            public IntPtr lpVerbW;
+            [MarshalAs(UnmanagedType.LPWStr)] public string lpParametersW;
+            [MarshalAs(UnmanagedType.LPWStr)] public string lpDirectoryW;
+            [MarshalAs(UnmanagedType.LPWStr)] public string lpTitleW;
+            public int ptX;
+            public int ptY;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHParseDisplayName(string pszName, IntPtr pbc, out IntPtr ppidl,
+                                                     uint sfgaoIn, out uint psfgaoOut);
+        [DllImport("shell32.dll")]
+        private static extern int SHBindToParent(IntPtr pidl, ref Guid riid, out IntPtr ppv, out IntPtr ppidlLast);
+        [DllImport("ole32.dll")]
+        private static extern void CoTaskMemFree(IntPtr pv);
+        [DllImport("user32.dll")]
+        private static extern IntPtr CreatePopupMenu();
+        [DllImport("user32.dll")]
+        private static extern bool DestroyMenu(IntPtr hMenu);
+        [DllImport("user32.dll")]
+        private static extern int GetMenuItemCount(IntPtr hMenu);
+        [DllImport("user32.dll")]
+        private static extern uint TrackPopupMenuEx(IntPtr hMenu, uint fuFlags, int x, int y,
+                                                    IntPtr hwnd, IntPtr lptpm);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        // TrackPopupMenuEx calisirken gelen menu mesajlarini uzantilara ulastirmak
+        // icin pencereye gecici bir kanca takilir.
+        [ThreadStatic] private static IContextMenu2 _cm2;
+        [ThreadStatic] private static IContextMenu3 _cm3;
+
+        private static IntPtr MenuHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            try
+            {
+                if (_cm3 != null &&
+                    (msg == WM_INITMENUPOPUP || msg == WM_DRAWITEM || msg == WM_MEASUREITEM || msg == WM_MENUCHAR))
+                {
+                    IntPtr res;
+                    if (_cm3.HandleMenuMsg2((uint)msg, wParam, lParam, out res) == 0)
+                    {
+                        handled = true;
+                        return res;
+                    }
+                }
+                else if (_cm2 != null &&
+                    (msg == WM_INITMENUPOPUP || msg == WM_DRAWITEM || msg == WM_MEASUREITEM))
+                {
+                    if (_cm2.HandleMenuMsg((uint)msg, wParam, lParam) == 0)
+                    {
+                        handled = true;
+                        return IntPtr.Zero;
+                    }
+                }
+            }
+            catch { }
+            return IntPtr.Zero;
+        }
+
+        /// <summary>
+        /// Verilen ogeler icin Windows'un kendi menusunu ekran koordinatlarinda acar.
+        /// Butun ogeler AYNI klasorde olmali (shell boyle calisir); degilse yalnizca
+        /// ilkiyle ayni klasorde olanlar gosterilir.
+        /// </summary>
+        /// <returns>Menu gosterildiyse true; herhangi bir aksilikte false
+        /// (cagiran taraf kendi menusunu gostermeli).</returns>
+        public static bool Show(Window owner, IList<string> paths, int screenX, int screenY, bool extended)
+        {
+            if (owner == null || paths == null || paths.Count == 0) return false;
+
+            IntPtr hwnd = new WindowInteropHelper(owner).Handle;
+            if (hwnd == IntPtr.Zero) return false;
+
+            var pidls = new List<IntPtr>();
+            IntPtr parentFolderPtr = IntPtr.Zero;
+            IntPtr hmenu = IntPtr.Zero;
+            IShellFolder folder = null;
+            object cmObj = null;
+            HwndSource src = null;
+
+            try
+            {
+                // 1) Yollari PIDL'e cevir; ilkinin ust klasoru hepsi icin kullanilir.
+                string firstParent = null;
+                foreach (var raw in paths)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string trimmed = raw.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (!File.Exists(trimmed) && !Directory.Exists(trimmed)) continue;
+                    string par = Path.GetDirectoryName(trimmed);
+                    if (firstParent == null) firstParent = par;
+                    else if (!string.Equals(firstParent, par, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    IntPtr pidl;
+                    uint attrs;
+                    if (SHParseDisplayName(trimmed, IntPtr.Zero, out pidl, 0, out attrs) != 0 || pidl == IntPtr.Zero)
+                        continue;
+                    pidls.Add(pidl);
+                }
+                if (pidls.Count == 0) return false;
+
+                // 2) Ust klasorun IShellFolder'i + ogelerin goreli PIDL'leri
+                var children = new IntPtr[pidls.Count];
+                IntPtr childOfFirst;
+                if (SHBindToParent(pidls[0], ref IID_IShellFolder, out parentFolderPtr, out childOfFirst) != 0 ||
+                    parentFolderPtr == IntPtr.Zero)
+                    return false;
+                folder = (IShellFolder)Marshal.GetObjectForIUnknown(parentFolderPtr);
+                children[0] = childOfFirst;
+                for (int i = 1; i < pidls.Count; i++)
+                {
+                    IntPtr dummy, childN;
+                    if (SHBindToParent(pidls[i], ref IID_IShellFolder, out dummy, out childN) != 0)
+                        return false;
+                    if (dummy != IntPtr.Zero) Marshal.Release(dummy);
+                    children[i] = childN;
+                }
+
+                // 3) IContextMenu
+                IntPtr pcm;
+                if (folder.GetUIObjectOf(hwnd, (uint)children.Length, children,
+                                         ref IID_IContextMenu, IntPtr.Zero, out pcm) != 0 || pcm == IntPtr.Zero)
+                    return false;
+                cmObj = Marshal.GetObjectForIUnknown(pcm);
+                Marshal.Release(pcm);
+                var cm = cmObj as IContextMenu;
+                if (cm == null) return false;
+                _cm2 = cmObj as IContextMenu2;
+                _cm3 = cmObj as IContextMenu3;
+
+                // 4) Menuyu doldur
+                hmenu = CreatePopupMenu();
+                if (hmenu == IntPtr.Zero) return false;
+                uint flags = CMF_EXPLORE | (extended ? CMF_EXTENDEDVERBS : CMF_NORMAL);
+                if (cm.QueryContextMenu(hmenu, 0, CMD_FIRST, CMD_LAST, flags) < 0) return false;
+                if (GetMenuItemCount(hmenu) <= 0) return false;
+
+                // 5) Alt menuler icin mesaj yonlendirmesini tak
+                src = HwndSource.FromHwnd(hwnd);
+                if (src != null) src.AddHook(MenuHook);
+
+                SetForegroundWindow(hwnd);
+                uint cmd = TrackPopupMenuEx(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+                                            screenX, screenY, hwnd, IntPtr.Zero);
+                if (src != null) { src.RemoveHook(MenuHook); src = null; }
+                _cm2 = null;
+                _cm3 = null;
+
+                if (cmd == 0) return true;   // kullanici vazgecti: menu yine de gosterildi
+
+                // 6) Secilen komutu calistir
+                var info = new CMINVOKECOMMANDINFOEX();
+                info.cbSize = Marshal.SizeOf(typeof(CMINVOKECOMMANDINFOEX));
+                info.fMask = 0x00004000 /* CMIC_MASK_UNICODE */ | 0x20000000 /* CMIC_MASK_PTINVOKE */;
+                info.hwnd = hwnd;
+                info.lpVerb = (IntPtr)(cmd - CMD_FIRST);
+                info.lpVerbW = (IntPtr)(cmd - CMD_FIRST);
+                info.nShow = 1; // SW_SHOWNORMAL
+                info.ptX = screenX;
+                info.ptY = screenY;
+                cm.InvokeCommand(ref info);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                App.LogError(ex);
+                return false;
+            }
+            finally
+            {
+                try { if (src != null) src.RemoveHook(MenuHook); } catch { }
+                _cm2 = null;
+                _cm3 = null;
+                try { if (hmenu != IntPtr.Zero) DestroyMenu(hmenu); } catch { }
+                try { if (cmObj != null) Marshal.ReleaseComObject(cmObj); } catch { }
+                try { if (folder != null) Marshal.ReleaseComObject(folder); } catch { }
+                try { if (parentFolderPtr != IntPtr.Zero) Marshal.Release(parentFolderPtr); } catch { }
+                foreach (var p in pidls) { try { CoTaskMemFree(p); } catch { } }
+            }
         }
     }
 }

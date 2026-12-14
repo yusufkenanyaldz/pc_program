@@ -27,6 +27,25 @@ pencereden açılır, "Masaüstüne Çıkar" ile geri alınır.
 - 🌅 **Duvar kâğıdı geçişi** — duvar kâğıdı değişince zemin 700 ms'de
   yumuşakça yeni görüntüye geçer; değişim sürekli yoklanarak yakalanır
   (Windows Spotlight bildirim göndermiyor)
+- 🖱️ **Windows'un kendi sağ tık menüsü** — çit içindeki bir öğeye sağ
+  tıklayınca WinRAR, 7-Zip, "Birlikte Aç", "Özellikler", "Paylaş" gibi
+  Explorer'daki menünün aynısı açılır (`IContextMenu`). Shift ile sağ tık
+  genişletilmiş menüyü verir. Kapatılabilir (tepsi menüsü); kapalıyken ya da
+  menü kurulamazsa uygulamanın kendi cam menüsü açılır.
+- ☑️ **Çoklu seçim** — `Ctrl`+tık, `Shift`+tık, boş alanda sürükleyerek
+  **kement** (lasso). Seçili öğeler topluca sürüklenir, kopyalanır, taşınır,
+  silinir.
+- ⌨️ **Çit içi kısayollar** — `F2` yeniden adlandır, `Delete` geri dönüşüm
+  kutusu, `Shift+Delete` diskten sil, `Ctrl+C`/`Ctrl+X`/`Ctrl+V`
+  kopyala/kes/yapıştır, `Ctrl+A` tümünü seç, `Esc` seçimi bırak,
+  `Enter` aç
+- ✏️ **Masaüstünde çizerek çit oluştur** — boş alanda **sağ tuşu basılı
+  tutup sürükle**, kesikli dikdörtgen çizilir, bıraktığın yerde o boyutta
+  yeni çit açılır. Varsayılan kapalı (tepsi menüsünden açılır).
+- 💾 **Otomatik düzen yedeği** — ekran çözünürlüğü değişince veya monitör
+  takılıp çıkarılınca düzen kendiliğinden yedeklenir (`oto-` önekli,
+  son 5 tanesi tutulur); "Düzen Yedekleri…" penceresinden tek tıkla geri
+  yüklenir
 - ✨ **Animasyonlar** — aç/kapat, sürükleme
   katmanı, kart basılı tutma ve peek göstergesi. Hepsi tek seferlik ve
   ≤ 200 ms; sürekli/döngüsel efekt yok (pencereler masaüstünde hep açık durur)
@@ -91,6 +110,10 @@ olarak kısık tutulur:
   Bütün komutlar **başlığa sağ tıklayınca** açılan menüdedir (ara, ayarlar,
   yeniden adlandır, yeni pencere, daralt, portal, kurallar, sayfa, kaldır…)
 - **Başlığa çift tıkla** daralt / genişlet
+- **Çit içinde bir öğeye sağ tık** → Windows'un kendi menüsü (açıksa);
+  birden fazla öğe seçiliyse toplu işlem menüsü
+- **Çit içinde boş alana sağ tık** → yapıştır, tümünü seç, yenile,
+  öğe klasörünü aç
 - **Saatin yanındaki tepsi simgesi** → uygulama geneli komutlar
 
 ## Kurulum (hazır paket)
@@ -178,8 +201,17 @@ yedekten yüklemeyi dener.
 - Masaüstü kuralları yalnızca uygulama **açıkken** düşen dosyaları yakalar;
   kapalıyken birikenler için Otomatik Kurallar penceresindeki
   "Masaüstündeki mevcut dosyaları şimdi düzenle" düğmesi kullanılır.
-- "Masaüstüne çift tıkla gizle" düşük seviyeli bir fare kancası (hook)
-  kurar; bazı antivirüsler bunu uyarı olarak gösterebilir. Varsayılan kapalı.
+- "Masaüstüne çift tıkla gizle" ve "sürükleyerek çit çiz" düşük seviyeli bir
+  fare kancası (hook) kurar; bazı antivirüsler bunu uyarı olarak
+  gösterebilir. İkisi de varsayılan kapalı.
+- Windows'un kendi sağ tık menüsü **Windows 11'in kısa menüsünü değil**,
+  "Diğer seçenekleri göster" ile açılan **klasik (tam) menüyü** verir —
+  kabuk uzantıları (WinRAR, 7-Zip…) zaten orada durur.
+- Öğeler gerçek masaüstü simgeleri değil, uygulamanın kendi kartlarıdır.
+  Stardock Fences'in masaüstü simgelerini **yerinde** kutulaması, Explorer'ın
+  simge listesine başka bir süreçten müdahale etmeyi gerektirir; bu
+  uygulamada öğeler bunun yerine gizli depoya taşınır ya da Folder Portal ile
+  gerçek bir klasör canlı gösterilir (dosya hiç taşınmaz).
 
 ## Notlar
 

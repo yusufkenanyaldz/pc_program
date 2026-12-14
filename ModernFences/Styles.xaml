@@ -55,6 +55,11 @@
     <SolidColorBrush x:Key="CardNormalBrush" Color="#48101520" />
     <SolidColorBrush x:Key="CardNormalBorderBrush" Color="#32FFFFFF" />
     <SolidColorBrush x:Key="CardHoverBrush" Color="#3338BDF8" />
+
+    <!-- Coklu secim -->
+    <SolidColorBrush x:Key="CardSelectedBrush" Color="#5938BDF8" />
+    <SolidColorBrush x:Key="CardSelectedBorderBrush" Color="#CC7DD3FC" />
+    <SolidColorBrush x:Key="LassoFillBrush" Color="#2638BDF8" />
     <SolidColorBrush x:Key="CardHoverBorderBrush" Color="#E638BDF8" />
     <SolidColorBrush x:Key="CardReorderTargetBrush" Color="#4738BDF8" />
 

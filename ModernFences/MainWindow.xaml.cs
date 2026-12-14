@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -229,6 +230,10 @@ namespace ModernFences
             };
             SizeChanged += (s, e) => { ApplyWallpaper(); UpdateListRowWidths(); };
             App.WallpaperRefreshed += OnWallpaperRefreshed;
+
+            HookLasso();
+            HookKeys();
+            HookEmptyAreaMenu();
 
             Loaded += (s, e) =>
             {
@@ -691,6 +696,8 @@ namespace ModernFences
         {
             IkonPaneli.Children.Clear();
             ClearStates();
+            _lassoActive = false;
+            if (LassoRect != null) LassoRect.Visibility = Visibility.Collapsed;
 
             string source;
             if (IsPortal)
@@ -820,6 +827,433 @@ namespace ModernFences
             ApplyStatePanels();
         }
 
+        // =====================================================================
+        //  COKLU SECIM
+        //  Tek tiklama ogeyi ACAR (Fences davranisi), bu yuzden secim
+        //  Ctrl/Shift tiklama ve bos alanda lasso ile yapilir.
+        // =====================================================================
+        private readonly HashSet<string> _selected =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private string _selAnchor;          // Shift ile aralik secimi icin
+        private Point _lassoStart;
+        private bool _lassoActive;
+        private HashSet<string> _lassoBase; // Ctrl ile lasso: onceki secim korunur
+
+        /// <summary>Panelde duran kartlar, ekrandaki sirasiyla.</summary>
+        private List<Border> Cards()
+        {
+            var list = new List<Border>();
+            foreach (var ch in IkonPaneli.Children)
+            {
+                var b = ch as Border;
+                if (b != null && b.Tag is string) list.Add(b);
+            }
+            return list;
+        }
+
+        /// <summary>Secili yollar, panel sirasinda (islemler bu sirayi kullanir).</summary>
+        public List<string> SelectedPaths()
+        {
+            var list = new List<string>();
+            foreach (var c in Cards())
+            {
+                string p = (string)c.Tag;
+                if (_selected.Contains(p)) list.Add(p);
+            }
+            return list;
+        }
+
+        private void PaintCard(Border card)
+        {
+            if (card == null) return;
+            if (_selected.Contains((string)card.Tag))
+            {
+                card.Background = (Brush)TryFindResource("CardSelectedBrush");
+                card.BorderBrush = (Brush)TryFindResource("CardSelectedBorderBrush");
+            }
+            else ClearCardHighlight(card);   // yerel degeri kaldir: stil tetikleyicileri geri gelsin
+        }
+
+        private void RepaintSelection()
+        {
+            foreach (var c in Cards()) PaintCard(c);
+            UpdateHeaderBadges();
+        }
+
+        public void ClearSelection()
+        {
+            if (_selected.Count == 0) return;
+            _selected.Clear();
+            _selAnchor = null;
+            RepaintSelection();
+        }
+
+        private void SelectOnly(string path)
+        {
+            _selected.Clear();
+            if (path != null) _selected.Add(path);
+            _selAnchor = path;
+            RepaintSelection();
+        }
+
+        private void ToggleSelect(string path)
+        {
+            if (!_selected.Remove(path)) _selected.Add(path);
+            _selAnchor = path;
+            RepaintSelection();
+        }
+
+        private void SelectRangeTo(string path)
+        {
+            var cards = Cards();
+            int to = cards.FindIndex(c => string.Equals((string)c.Tag, path, StringComparison.OrdinalIgnoreCase));
+            int from = _selAnchor == null ? to
+                : cards.FindIndex(c => string.Equals((string)c.Tag, _selAnchor, StringComparison.OrdinalIgnoreCase));
+            if (to < 0) return;
+            if (from < 0) from = to;
+            if (from > to) { int t = from; from = to; to = t; }
+            _selected.Clear();
+            for (int i = from; i <= to; i++) _selected.Add((string)cards[i].Tag);
+            RepaintSelection();
+        }
+
+        private void SelectAllItems()
+        {
+            _selected.Clear();
+            foreach (var c in Cards()) _selected.Add((string)c.Tag);
+            RepaintSelection();
+        }
+
+        /// <summary>Artik panelde olmayan yollari secimden dusurur.</summary>
+        private void PruneSelection()
+        {
+            var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in Cards()) live.Add((string)c.Tag);
+            _selected.RemoveWhere(x => !live.Contains(x));
+            if (_selAnchor != null && !live.Contains(_selAnchor)) _selAnchor = null;
+        }
+
+        /// <summary>Bir islem hangi ogelere uygulanacak: secimdeyse secimin tamami.</summary>
+        private List<string> Targets(string clicked)
+        {
+            if (clicked != null && _selected.Contains(clicked) && _selected.Count > 1)
+                return SelectedPaths();
+            return new List<string> { clicked };
+        }
+
+        // =====================================================================
+        //  LASSO: bos alanda surukleyerek secme
+        // =====================================================================
+        /// <summary>Cit icinde BOS alana sag tik: yapistir / tumunu sec / yenile.</summary>
+        private void HookEmptyAreaMenu()
+        {
+            IkonPaneli.PreviewMouseRightButtonUp += (s, e) =>
+            {
+                if (e.OriginalSource != IkonPaneli) return;
+                try
+                {
+                    var menu = CreateGlassMenu();
+                    bool pano = false;
+                    try { pano = Clipboard.ContainsFileDropList(); } catch { }
+                    if (pano)
+                    {
+                        menu.Items.Add(MenuItem2("Buraya Yapıştır (Ctrl+V)", () => PasteFromClipboard()));
+                        menu.Items.Add(MenuSeparator());
+                    }
+                    if (Cards().Count > 0)
+                        menu.Items.Add(MenuItem2("Tümünü Seç (Ctrl+A)", SelectAllItems));
+                    if (_selected.Count > 0)
+                        menu.Items.Add(MenuItem2("Seçimi Bırak (Esc)", ClearSelection));
+                    menu.Items.Add(MenuItem2("Yenile", () => LoadItems()));
+                    menu.Items.Add(MenuSeparator());
+                    menu.Items.Add(MenuItem2("Öğe Klasörünü Aç", () =>
+                    {
+                        string klasor = IsPortal ? ActivePortalPath : _app.StorePathFor(_data);
+                        try { Process.Start(new ProcessStartInfo { FileName = klasor, UseShellExecute = true }); } catch { }
+                    }));
+                    menu.PlacementTarget = IkonPaneli;
+                    menu.IsOpen = true;
+                    e.Handled = true;
+                }
+                catch (Exception ex) { App.LogError(ex); }
+            };
+        }
+
+        private void HookLasso()
+        {
+            IkonPaneli.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                // Yalnizca BOS alan: bir kartin uzerindeysek kart kendi isini yapar.
+                if (e.OriginalSource != IkonPaneli) return;
+                _lassoStart = e.GetPosition(IkonPaneli);
+                _lassoBase = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control
+                    ? new HashSet<string>(_selected, StringComparer.OrdinalIgnoreCase)
+                    : null;
+                if (_lassoBase == null) ClearSelection();
+                _lassoActive = true;
+                IkonPaneli.CaptureMouse();
+                Icerik.Focus();
+            };
+
+            IkonPaneli.PreviewMouseMove += (s, e) =>
+            {
+                if (!_lassoActive || e.LeftButton != MouseButtonState.Pressed) return;
+                var cur = e.GetPosition(IkonPaneli);
+                var r = new Rect(_lassoStart, cur);
+                if (r.Width < 3 && r.Height < 3) return;
+
+                // Dikdortgeni ciz (LassoLayer, IkonPaneli ile ayni Grid hucresinde;
+                // IkonPaneli'nin Margin'i kadar kaydirmak gerekir).
+                var m = IkonPaneli.Margin;
+                Canvas.SetLeft(LassoRect, r.X + m.Left);
+                Canvas.SetTop(LassoRect, r.Y + m.Top);
+                LassoRect.Width = r.Width;
+                LassoRect.Height = r.Height;
+                LassoRect.Visibility = Visibility.Visible;
+
+                // Kesisen kartlari sec
+                _selected.Clear();
+                if (_lassoBase != null) foreach (var b in _lassoBase) _selected.Add(b);
+                foreach (var c in Cards())
+                {
+                    var tl = c.TranslatePoint(new Point(0, 0), IkonPaneli);
+                    var cr = new Rect(tl.X, tl.Y, c.ActualWidth, c.ActualHeight);
+                    if (r.IntersectsWith(cr)) _selected.Add((string)c.Tag);
+                }
+                RepaintSelection();
+                e.Handled = true;
+            };
+
+            IkonPaneli.PreviewMouseLeftButtonUp += (s, e) =>
+            {
+                if (!_lassoActive) return;
+                _lassoActive = false;
+                IkonPaneli.ReleaseMouseCapture();
+                LassoRect.Visibility = Visibility.Collapsed;
+                _selAnchor = null;
+            };
+        }
+
+        // =====================================================================
+        //  CIT ICI KLAVYE KISAYOLLARI
+        //  Esc secimi birakir, Ctrl+A tumunu secer, F2 ad degistirir,
+        //  Delete geri donusume yollar, Shift+Delete kalici siler,
+        //  Ctrl+C/X kopyalar-keser, Ctrl+V yapistirir, Enter acar.
+        // =====================================================================
+        // =====================================================================
+        //  TOPLU ISLEMLER
+        // =====================================================================
+
+        /// <summary>Secili ogeleri Geri Donusum Kutusu'na yollar (geri alinabilir).</summary>
+        private void RecycleMany(List<string> paths)
+        {
+            var real = new List<string>();
+            foreach (var p in paths)
+                if (!Native.IsRecycleBinEntry(p) && (File.Exists(p) || Directory.Exists(p)))
+                    real.Add(p);
+            if (real.Count == 0) return;
+
+            string soru = real.Count == 1
+                ? "'" + Path.GetFileName(real[0]) + "' Geri Donusum Kutusu'na tasinsin mi?"
+                : real.Count + " oge Geri Donusum Kutusu'na tasinsin mi?";
+            if (MessageBox.Show(this, soru, "Geri Donusum Kutusuna Tasi",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+
+            if (!Native.SendToRecycleBin(real.ToArray()))
+                MessageBox.Show(this, "Bazi ogeler tasinamadi.", "Modern Fences",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            ClearSelection();
+            LoadItems();
+        }
+
+        /// <summary>Secili ogeleri KALICI siler.</summary>
+        private void DeleteManyFromDisk(List<string> paths)
+        {
+            var real = new List<string>();
+            foreach (var p in paths)
+                if (!Native.IsRecycleBinEntry(p) && (File.Exists(p) || Directory.Exists(p)))
+                    real.Add(p);
+            if (real.Count == 0) return;
+
+            string soru = real.Count == 1
+                ? "'" + Path.GetFileName(real[0]) + "' KALICI olarak silinsin mi?"
+                : real.Count + " oge KALICI olarak silinsin mi?";
+            if (MessageBox.Show(this, soru + "\n\nBu islem geri alinamaz!",
+                    "Diskten Sil", MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+
+            var hata = new List<string>();
+            foreach (var p in real)
+            {
+                try
+                {
+                    if (Directory.Exists(p)) Directory.Delete(p, true);
+                    else if (File.Exists(p)) File.Delete(p);
+                }
+                catch (Exception ex) { App.LogError(ex); hata.Add(Path.GetFileName(p)); }
+            }
+            if (hata.Count > 0)
+                MessageBox.Show(this, "Silinemedi:\n" + string.Join("\n", hata.ToArray()),
+                    "Diskten Sil", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ClearSelection();
+            LoadItems();
+        }
+
+        /// <summary>Panoya kopyalar. cut=true ise Explorer'in "kes" bayragini da koyar,
+        /// boylece baska bir klasore Ctrl+V tasima yapar.</summary>
+        private void CopyManyToClipboard(List<string> paths, bool cut)
+        {
+            var real = new List<string>();
+            foreach (var p in paths)
+                if (!Native.IsRecycleBinEntry(p) && (File.Exists(p) || Directory.Exists(p)))
+                    real.Add(p);
+            if (real.Count == 0) return;
+            try
+            {
+                var data = new DataObject();
+                var sc = new System.Collections.Specialized.StringCollection();
+                foreach (var p in real) sc.Add(p);
+                data.SetFileDropList(sc);
+                // "Preferred DropEffect": 2 = Move (kes), 5 = Copy
+                var ms = new System.IO.MemoryStream(
+                    BitConverter.GetBytes(cut ? 2 : 5));
+                data.SetData("Preferred DropEffect", ms);
+                Clipboard.SetDataObject(data, true);
+            }
+            catch (Exception ex) { App.LogError(ex); }
+        }
+
+        /// <summary>Panodaki dosyalari bu cite yapistirir. Kes ile alinmissa tasir.</summary>
+        private void PasteFromClipboard()
+        {
+            try
+            {
+                if (!Clipboard.ContainsFileDropList()) return;
+                var list = Clipboard.GetFileDropList();
+                if (list == null || list.Count == 0) return;
+
+                bool move = false;
+                try
+                {
+                    var dobj = Clipboard.GetDataObject();
+                    var ms = dobj != null ? dobj.GetData("Preferred DropEffect") as System.IO.MemoryStream : null;
+                    if (ms != null && ms.Length >= 4)
+                    {
+                        var buf = new byte[4];
+                        ms.Position = 0;
+                        ms.Read(buf, 0, 4);
+                        move = (BitConverter.ToInt32(buf, 0) & 2) != 0;
+                    }
+                }
+                catch { }
+
+                string store = IsPortal ? ActivePortalPath : _app.StorePathFor(_data);
+                if (string.IsNullOrEmpty(store) || !Directory.Exists(store)) return;
+
+                int ok = 0;
+                var hata = new List<string>();
+                foreach (string src in list)
+                {
+                    if (string.IsNullOrEmpty(src)) continue;
+                    try
+                    {
+                        string trimmed = src.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        string parent = Path.GetDirectoryName(trimmed);
+                        // Zaten bu citin icindeyse bir sey yapma
+                        if (!string.IsNullOrEmpty(parent) &&
+                            string.Equals(parent.TrimEnd('\\'), store.TrimEnd('\\'),
+                                          StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        bool isDir = Directory.Exists(src);
+                        if (!isDir && !File.Exists(src)) continue;
+                        string dst = App.Unique(Path.Combine(store, Path.GetFileName(trimmed)), isDir);
+                        if (move) App.MovePath(src, dst, isDir);
+                        else App.CopyPath(src, dst, isDir);
+                        ok++;
+                    }
+                    catch (Exception ex) { App.LogError(ex); hata.Add(Path.GetFileName(src)); }
+                }
+
+                if (hata.Count > 0)
+                    MessageBox.Show(this, "Yapistirilamadi:\n" + string.Join("\n", hata.ToArray()),
+                        "Yapistir", MessageBoxButton.OK, MessageBoxImage.Warning);
+                if (ok > 0 || hata.Count > 0) LoadItems();
+            }
+            catch (Exception ex) { App.LogError(ex); }
+        }
+
+        private void HookKeys()
+        {
+            PreviewKeyDown += (s, e) =>
+            {
+                // Metin kutusunda yaziliyorsa (filtre cubugu, yeniden adlandirma)
+                // kisayollari calistirma.
+                if (Keyboard.FocusedElement is TextBox) return;
+
+                bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+                bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+                var sel = SelectedPaths();
+
+                switch (e.Key)
+                {
+                    case Key.Escape:
+                        if (_selected.Count > 0) { ClearSelection(); e.Handled = true; }
+                        break;
+
+                    case Key.A:
+                        if (ctrl) { SelectAllItems(); e.Handled = true; }
+                        break;
+
+                    case Key.F2:
+                        if (sel.Count == 1) { RenameItem(sel[0]); e.Handled = true; }
+                        else if (sel.Count > 1)
+                        {
+                            MessageBox.Show(this,
+                                "Yeniden adlandirma tek oge icindir. Secili: " + sel.Count,
+                                "Modern Fences", MessageBoxButton.OK, MessageBoxImage.Information);
+                            e.Handled = true;
+                        }
+                        break;
+
+                    case Key.Delete:
+                        if (sel.Count > 0)
+                        {
+                            if (shift) DeleteManyFromDisk(sel);
+                            else RecycleMany(sel);
+                            e.Handled = true;
+                        }
+                        break;
+
+                    case Key.C:
+                        if (ctrl && sel.Count > 0) { CopyManyToClipboard(sel, false); e.Handled = true; }
+                        break;
+
+                    case Key.X:
+                        if (ctrl && sel.Count > 0) { CopyManyToClipboard(sel, true); e.Handled = true; }
+                        break;
+
+                    case Key.V:
+                        if (ctrl) { PasteFromClipboard(); e.Handled = true; }
+                        break;
+
+                    case Key.Enter:
+                        if (sel.Count > 0)
+                        {
+                            // Kazara 30 pencere acmayalim.
+                            if (sel.Count > 10 && MessageBox.Show(this,
+                                    sel.Count + " oge acilacak. Devam edilsin mi?",
+                                    "Modern Fences", MessageBoxButton.YesNo,
+                                    MessageBoxImage.Question) != MessageBoxResult.Yes)
+                            { e.Handled = true; break; }
+                            foreach (var p in sel) Open(p);
+                            e.Handled = true;
+                        }
+                        break;
+                }
+            };
+        }
+
         private void AddCard(string path)
         {
             int isz = _data.IconSize < 16 ? 36 : _data.IconSize;
@@ -876,6 +1310,26 @@ namespace ModernFences
                 _dragStart = e.GetPosition(null);
                 _dragCandidate = path;
                 _didDrag = false;
+
+                var mod = Keyboard.Modifiers;
+                if ((mod & ModifierKeys.Control) == ModifierKeys.Control)
+                {
+                    ToggleSelect(path);
+                    _dragCandidate = null;   // Ctrl+tiklama secer, surukleme baslatmaz
+                    e.Handled = true;
+                }
+                else if ((mod & ModifierKeys.Shift) == ModifierKeys.Shift)
+                {
+                    SelectRangeTo(path);
+                    _dragCandidate = null;
+                    e.Handled = true;
+                }
+                else if (!_selected.Contains(path))
+                {
+                    // Secim disinda bir karta basildi: secim o karta daralir.
+                    // (Secili bir karta basmak secimi korur ki coklu surukleme calissin.)
+                    SelectOnly(path);
+                }
             };
             card.PreviewMouseMove += (s, e) =>
             {
@@ -884,7 +1338,13 @@ namespace ModernFences
                 if (Math.Abs(diff.X) < SystemParameters.MinimumHorizontalDragDistance &&
                     Math.Abs(diff.Y) < SystemParameters.MinimumVerticalDragDistance) return;
                 _didDrag = true;
-                try { DragDrop.DoDragDrop(card, new DataObject("MF_ITEM", path), DragDropEffects.Move); }
+                var payload = Targets(path);
+                try
+                {
+                    DragDrop.DoDragDrop(card,
+                        payload.Count > 1 ? CreateMultiDragData(payload) : CreateItemDragData(path),
+                        DragDropEffects.Copy | DragDropEffects.Move);
+                }
                 catch { }
                 _dragCandidate = null;
             };
@@ -938,11 +1398,41 @@ namespace ModernFences
             card.MouseLeftButtonUp += (s, e) =>
             {
                 if (_didDrag) { _didDrag = false; return; } // sürüklemeydi, açma
+                if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) != 0) return;
                 Open(path);
             };
 
             AttachHoverPreview(card, path);
-            card.ContextMenu = BuildItemMenu(path, card);
+
+            // Menu acilista kurulur: icerigi o anki secime gore degisiyor.
+            card.PreviewMouseRightButtonUp += (s, e) =>
+            {
+                // Secim disinda bir karta sag tiklandiysa secim ona daralir
+                // (Explorer de boyle yapar).
+                if (!_selected.Contains(path)) SelectOnly(path);
+
+                var pos = card.PointToScreen(e.GetPosition(card));
+                var hedefler = Targets(path);
+
+                // Shift basiliysa Windows'un genisletilmis menusu ("Farkli Kopyala"...)
+                bool genisletilmis = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+
+                if (_app.Config.NativeMenu && !Native.IsRecycleBinEntry(path) &&
+                    ShellMenu.Show(this, hedefler, (int)pos.X, (int)pos.Y, genisletilmis))
+                {
+                    // Windows menusu bir sey yapmis olabilir (sil, yeniden adlandir,
+                    // ayikla...) - listeyi tazele.
+                    Dispatcher.BeginInvoke(new Action(() => { PruneSelection(); LoadItems(); }),
+                        System.Windows.Threading.DispatcherPriority.Background);
+                    e.Handled = true;
+                    return;
+                }
+
+                var menu = BuildItemMenu(path, card);
+                menu.PlacementTarget = card;
+                menu.IsOpen = true;
+                e.Handled = true;
+            };
 
             IkonPaneli.Children.Add(card);
         }
@@ -1069,7 +1559,7 @@ namespace ModernFences
                 if (Math.Abs(diff.X) < SystemParameters.MinimumHorizontalDragDistance &&
                     Math.Abs(diff.Y) < SystemParameters.MinimumVerticalDragDistance) return;
                 _didDrag = true;
-                try { DragDrop.DoDragDrop(row, new DataObject("MF_ITEM", path), DragDropEffects.Move); }
+                try { DragDrop.DoDragDrop(row, CreateItemDragData(path), DragDropEffects.Copy | DragDropEffects.Move); }
                 catch { }
                 _dragCandidate = null;
             };
@@ -1176,13 +1666,44 @@ namespace ModernFences
                 menu.Items.Add(MenuItem2("Masaüstüne Geri Çıkar", () => MoveToDesktop(path, card)));
                 return menu;
             }
+            var cok = Targets(path);
+            if (cok.Count > 1)
+            {
+                // Coklu secim menusu
+                menu.Items.Add(MenuItem2(cok.Count + " öğe seçili — Aç", () =>
+                {
+                    foreach (var q in cok) Open(q);
+                }));
+                menu.Items.Add(MenuItem2("Kopyala (Ctrl+C)", () => CopyManyToClipboard(cok, false)));
+                menu.Items.Add(MenuItem2("Kes (Ctrl+X)", () => CopyManyToClipboard(cok, true)));
+                menu.Items.Add(MenuSeparator());
+                if (!IsPortal)
+                    menu.Items.Add(MenuItem2("Masaüstüne Çıkar", () =>
+                    {
+                        foreach (var q in cok) MoveToDesktop(q, null);
+                        ClearSelection();
+                        LoadItems();
+                    }));
+                menu.Items.Add(MenuItem2("Geri Dönüşüm Kutusuna Taşı (Delete)", () => RecycleMany(cok)));
+                menu.Items.Add(MenuItemDanger("Diskten Sil (Shift+Delete)", () => DeleteManyFromDisk(cok)));
+                menu.Items.Add(MenuSeparator());
+                menu.Items.Add(MenuItem2("Seçimi Bırak (Esc)", ClearSelection));
+                return menu;
+            }
+
             menu.Items.Add(MenuItem2("Aç", () => Open(path)));
+            menu.Items.Add(MenuItem2("Kopyala (Yapıştırmak İçin)", () => CopyItemToClipboard(path)));
+            menu.Items.Add(MenuItem2("Dosya Yolunu Kopyala", () => CopyPathToClipboard(path)));
             menu.Items.Add(MenuItem2("Konumunu Aç", () => Reveal(path)));
             menu.Items.Add(MenuItem2("Yeniden Adlandır", () => RenameItem(path)));
             menu.Items.Add(MenuSeparator());
             if (!IsPortal) // portal canlı klasör görünümüdür; öğe koparılmaz
                 menu.Items.Add(MenuItem2("Masaüstüne Çıkar", () => MoveToDesktop(path, card)));
             menu.Items.Add(MenuItemDanger("Diskten Sil", () => DeleteFromDisk(path, card)));
+            menu.Items.Add(MenuSeparator());
+            if (Clipboard.ContainsFileDropList())
+                menu.Items.Add(MenuItem2("Buraya Yapıştır (Ctrl+V)", PasteFromClipboard));
+            menu.Items.Add(MenuItem2("Tümünü Seç (Ctrl+A)", SelectAllItems));
             return menu;
         }
 
@@ -1191,6 +1712,47 @@ namespace ModernFences
             var item = new MenuItem { Header = header };
             item.Click += (s, e) => action();
             return item;
+        }
+
+        /// <summary>Birden cok ogeyi surukleme verisi: disariya FileDrop,
+        /// kendi icimizde MF_ITEMS (yeniden dizme icin).</summary>
+        private static DataObject CreateMultiDragData(List<string> paths)
+        {
+            var dobj = new DataObject();
+            dobj.SetData("MF_ITEM", paths[0]);          // eski yol: ilk oge
+            dobj.SetData("MF_ITEMS", paths.ToArray());
+            var real = new List<string>();
+            foreach (var p in paths)
+                if (!Native.IsRecycleBinEntry(p) && (File.Exists(p) || Directory.Exists(p)))
+                    real.Add(p);
+            if (real.Count > 0) dobj.SetData(DataFormats.FileDrop, real.ToArray());
+            return dobj;
+        }
+
+        private static DataObject CreateItemDragData(string path)
+        {
+            var dobj = new DataObject();
+            dobj.SetData("MF_ITEM", path);
+            if (!Native.IsRecycleBinEntry(path) && (File.Exists(path) || Directory.Exists(path)))
+                dobj.SetData(DataFormats.FileDrop, new string[] { path });
+            return dobj;
+        }
+
+        private static void CopyItemToClipboard(string path)
+        {
+            try
+            {
+                var sc = new System.Collections.Specialized.StringCollection();
+                sc.Add(path);
+                Clipboard.SetFileDropList(sc);
+            }
+            catch { }
+        }
+
+        private static void CopyPathToClipboard(string path)
+        {
+            try { Clipboard.SetText(path); }
+            catch { }
         }
 
         private void Open(string path)
@@ -1452,7 +2014,7 @@ namespace ModernFences
 
         private void RemoveCard(Border card)
         {
-            IkonPaneli.Children.Remove(card);
+            if (card != null) IkonPaneli.Children.Remove(card);
             int count = 0;
             foreach (var c in IkonPaneli.Children)
                 if (c is Border) count++;
@@ -1515,8 +2077,19 @@ namespace ModernFences
             {
                 ShowDropOverlay(true);
                 if (_data.AutoHide && !_contentVisible) SetContentVisible(true);
+                if ((e.AllowedEffects & DragDropEffects.Move) != 0)
+                    e.Effects = DragDropEffects.Move;
+                else if ((e.AllowedEffects & DragDropEffects.Copy) != 0)
+                    e.Effects = DragDropEffects.Copy;
+                else if ((e.AllowedEffects & DragDropEffects.Link) != 0)
+                    e.Effects = DragDropEffects.Link;
+                else
+                    e.Effects = DragDropEffects.Move;
             }
-            e.Effects = ok ? DragDropEffects.Move : DragDropEffects.None;
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
             e.Handled = true;
         }
 
@@ -1552,23 +2125,68 @@ namespace ModernFences
             }
 
             if (hasFiles)
-            foreach (string src in (string[])e.Data.GetData(DataFormats.FileDrop))
             {
-                try
+                string[] droppedFiles = (string[])e.Data.GetData(DataFormats.FileDrop);
+                bool copyOnly = (e.AllowedEffects & DragDropEffects.Move) == 0
+                             && (e.AllowedEffects & DragDropEffects.Copy) != 0;
+
+                if (droppedFiles != null && droppedFiles.Length > 0)
                 {
-                    string name = Path.GetFileName(src.TrimEnd(
-                        Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                    bool isDir = Directory.Exists(src);
-                    string dst = App.Unique(Path.Combine(store, name), isDir);
-                    // Farklı diskten gelen öğe için kopyala+sil'e düşer
-                    App.MovePath(src, dst, isDir);
-                }
-                catch (Exception ex)
-                {
-                    App.LogError(ex);
-                    MessageBox.Show(
-                        "Taşınamadı. Dosya başka bir programda açık olabilir.\n\n" + ex.Message,
-                        "Taşıma Hatası");
+                    bool anyCloud = false;
+                    foreach (string s in droppedFiles)
+                        if (Native.IsCloudPlaceholder(s)) { anyCloud = true; break; }
+
+                    Action transfer = () =>
+                    {
+                        foreach (string src in droppedFiles)
+                        {
+                            bool isCloud = Native.IsCloudPlaceholder(src);
+                            try
+                            {
+                                // Aynı çitin içindeki öğe kendi üzerine bırakıldıysa taşıma yapma
+                                string srcParent = Path.GetDirectoryName(src.TrimEnd(
+                                    Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                                if (!string.IsNullOrEmpty(srcParent) &&
+                                    string.Equals(srcParent.TrimEnd('\\'), store.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                                    continue;
+
+                                string name = Path.GetFileName(src.TrimEnd(
+                                    Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                                bool isDir = Directory.Exists(src);
+                                string dst = App.Unique(Path.Combine(store, name), isDir);
+                                if (copyOnly) App.CopyPath(src, dst, isDir);
+                                else App.MovePath(src, dst, isDir);
+                            }
+                            catch (Exception ex)
+                            {
+                                App.LogError(ex);
+                                string msg = isCloud
+                                    ? "Bulut dosyası taşınamadı. OneDrive (veya bulut uygulaması) kapalı/duraklatılmış ya da internet bağlantısı kesik olabilir.\n\n" + ex.Message
+                                    : "Taşınamadı. Dosya başka bir programda açık olabilir.\n\n" + ex.Message;
+                                Dispatcher.BeginInvoke(new Action(() =>
+                                    MessageBox.Show(msg, "Taşıma Hatası")));
+                            }
+                        }
+                    };
+
+                    if (anyCloud)
+                    {
+                        // Bulut dosyaları indirilirken arayüz donmasın diye arka planda yürüt
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            transfer();
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                LoadItems();
+                                if (_data.AutoHide && !IsMouseOver) SetContentVisible(false);
+                            }));
+                        });
+                        return;
+                    }
+                    else
+                    {
+                        transfer();
+                    }
                 }
             }
             LoadItems();

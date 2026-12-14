@@ -306,9 +306,25 @@
                         </TransformGroup>
                     </ScrollViewer.RenderTransform>
 
-                    <WrapPanel x:Name="IkonPaneli"
-                               Margin="10,8,10,10"
-                               Orientation="Horizontal" />
+                    <Grid>
+                        <!-- Background=Transparent: bos alan da fare olaylarini
+                             alsin ki lasso (surukleyerek secme) baslatilabilsin. -->
+                        <WrapPanel x:Name="IkonPaneli"
+                                   Margin="10,8,10,10"
+                                   Orientation="Horizontal"
+                                   Background="Transparent" />
+
+                        <!-- Lasso katmani: kartlarin ustunde cizer ama fareyi
+                             yakalamaz, yoksa secim sirasinda kartlar tiklanamaz. -->
+                        <Canvas x:Name="LassoLayer" IsHitTestVisible="False">
+                            <Rectangle x:Name="LassoRect"
+                                       Visibility="Collapsed"
+                                       Fill="{StaticResource LassoFillBrush}"
+                                       Stroke="{StaticResource AccentBrush}"
+                                       StrokeThickness="1"
+                                       RadiusX="2" RadiusY="2" />
+                        </Canvas>
+                    </Grid>
                 </ScrollViewer>
 
                 <!-- Boş çit görünümü -->
